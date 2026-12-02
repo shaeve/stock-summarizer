@@ -1,0 +1,1612 @@
+# AI Stock News Summariser: The Complete Guide
+
+This guide explains the project from the ground up: the problem, the deep-learning
+ideas behind it, every file and function, why each design decision was made, how
+the results are measured, and the questions you are likely to be asked about it.
+Read it in order the first time; later, use the table of contents to jump around.
+
+---
+
+## Table of contents
+
+1. [The project in one minute](#1-the-project-in-one-minute)
+2. [The problem it solves](#2-the-problem-it-solves)
+3. [Background: the ideas you need](#3-background-the-ideas-you-need)
+   - 3.1 NLP and why text is hard
+   - 3.2 Extractive vs. abstractive summarisation
+   - 3.3 Tokenisation
+   - 3.4 Embeddings
+   - 3.5 Neural networks, logits and softmax
+   - 3.6 The Transformer and self-attention
+   - 3.7 Encoder, decoder, encoder-decoder
+   - 3.8 Pre-training, fine-tuning and transfer learning
+   - 3.9 BART
+   - 3.10 BERT and FinBERT
+   - 3.11 How text is generated: greedy and beam search
+4. [Architecture: the whole pipeline](#4-architecture-the-whole-pipeline)
+5. [File-by-file, function-by-function](#5-file-by-file-function-by-function)
+6. [Following one article through the pipeline](#6-following-one-article-through-the-pipeline)
+7. [Evaluation: what every number means](#7-evaluation-what-every-number-means)
+8. [Engineering decisions and why](#8-engineering-decisions-and-why)
+9. [Bugs found and fixed (good interview stories)](#9-bugs-found-and-fixed-good-interview-stories)
+10. [Real results](#10-real-results)
+11. [Limitations and future work](#11-limitations-and-future-work)
+12. [Running, testing and deploying](#12-running-testing-and-deploying)
+13. [Question bank: questions you might be asked, with answers](#13-question-bank)
+14. [Glossary](#14-glossary)
+
+---
+
+## 1. The project in one minute
+
+**What it is:** a system that reads today's stock-market news and gives you a short
+briefing: a summary of each story, the tone of each story (positive, negative,
+neutral), an overall "market mood", which sectors are getting good or bad coverage,
+and quality checks on the summaries.
+
+**How it works, in one line per step:**
+
+1. **Fetch** about 30 recent market articles from NewsAPI and download each full page.
+2. **Filter** out junk: page boilerplate, notices, crypto, celebrity news, duplicates.
+3. **Summarise** each article with **BART**, a transformer that writes new sentences.
+4. **Score sentiment** of each article with **FinBERT**, a BERT model trained on financial text.
+5. **Combine** the sentiment scores into a market mood and a per-sector breakdown.
+6. **Evaluate** each summary (ROUGE overlap, whether its numbers are real, how much it rewrites).
+7. **Save** the report (Markdown and JSON) and show it in a **Streamlit** web app or the terminal.
+
+**Tech stack:** Python, PyTorch, Hugging Face Transformers (BART, FinBERT),
+BeautifulSoup (scraping), rouge-score (evaluation), Streamlit (web app), pytest (tests).
+
+**The 30-second pitch you can say out loud:**
+
+> "I built a pipeline that turns the day's financial news into a briefing. It pulls
+> articles from NewsAPI, scrapes the full text in parallel, filters out off-topic
+> and duplicate stories with rule-based checks, then uses two transformer models:
+> BART writes an abstractive summary of each article, and FinBERT scores the
+> sentiment sentence by sentence. I aggregate FinBERT's probabilities into a
+> confidence-weighted market tone and a sector breakdown. Because live news has no
+> reference summaries, I evaluate with ROUGE against the source plus a check that
+> flags any number in a summary that isn't in the article, and I have a separate
+> benchmark script for proper reference-based ROUGE. It runs as a CLI, a scheduler,
+> and a cached Streamlit app."
+
+**What it is NOT:** it does not predict prices and does not give buy/sell advice. It
+describes the *tone of news coverage*. Say this clearly if asked.
+
+---
+
+## 2. The problem it solves
+
+Hundreds of market stories are published every day. Reading them all is impossible,
+and many are noise (press-release notices, opinion columns, duplicates of the same
+wire story, articles that only mention "shares" in passing). An investor or analyst
+wants three things quickly:
+
+1. **What happened?** A short, accurate summary of each important story.
+2. **How does the news feel?** Is coverage mostly good or bad, and for which sectors?
+3. **Can I trust it?** Some way to know the summary didn't invent facts.
+
+The project answers (1) with BART, (2) with FinBERT plus aggregation logic, and
+(3) with the evaluation checks, especially the number-faithfulness check.
+
+---
+
+## 3. Background: the ideas you need
+
+### 3.1 NLP and why text is hard
+
+**Natural Language Processing (NLP)** is the field of getting computers to work with
+human language. Text is hard for computers because:
+
+- Computers work with numbers, and words are not numbers.
+- Meaning depends on context: "shares" (stock) vs. "she shares a list" (verb).
+- The same idea can be phrased many ways: "stock fell 2%" and "shares slipped 2 per cent".
+- Finance has its own language: "beat estimates" is positive, "guidance cut" is negative,
+  even though neither phrase contains an obviously emotional word.
+
+Older NLP used hand-written rules and word counts. Modern NLP uses **deep learning**:
+neural networks with many layers that learn patterns from huge amounts of text.
+
+### 3.2 Extractive vs. abstractive summarisation
+
+There are two ways to summarise:
+
+| | Extractive | Abstractive |
+|---|---|---|
+| How | Pick the most important sentences from the original and copy them | Generate new sentences, like a human would |
+| Example methods | TextRank, TF-IDF sentence scoring, "Lead-3" (first 3 sentences) | Sequence-to-sequence neural models: BART, T5, PEGASUS |
+| Pros | Never invents facts; simple; fast | Shorter, more fluent, can merge ideas from several sentences |
+| Cons | Can be clunky; can't compress a sentence | Can **hallucinate** (state things not in the source) |
+
+This project uses **abstractive** summarisation with BART. Because abstractive models
+can hallucinate, the project adds a **number-faithfulness check** (section 7.3).
+
+An honest detail you should know: `bart-large-cnn` is trained on news highlights that
+often reuse the article's wording, so in practice its summaries are **fairly
+extractive**: in this project's runs only about 4-5% of summary bigrams were new
+(section 7.4). It mostly selects and lightly rewrites, which is actually good for
+factual safety.
+
+**Lead-3** is a famous baseline: just take the first three sentences. News articles
+put the most important facts first (the "inverted pyramid" style), so Lead-3 is
+surprisingly strong. `benchmark.py` compares BART against it.
+
+### 3.3 Tokenisation
+
+A neural network can't read letters directly. **Tokenisation** splits text into
+pieces called **tokens**, and each token gets an ID number from a fixed vocabulary.
+
+- Splitting into whole words fails on rare words ("Fil-Med", "CoreWeave").
+- Splitting into characters makes sequences too long.
+- So modern models use **subword** tokenisation: common words are one token, rare
+  words are split into pieces.
+
+The two models use different subword schemes:
+
+- **BART** uses **byte-level BPE** (Byte-Pair Encoding, same as GPT-2), vocabulary
+  of about 50,000 tokens. BPE starts with single bytes and repeatedly merges the most
+  frequent pair into a new token.
+- **BERT/FinBERT** uses **WordPiece**, vocabulary of about 30,000. Pieces that
+  continue a word start with `##`, e.g. `CoreWeave` → `core`, `##we`, `##ave`.
+
+Rough rule: **1 token ≈ 0.75 English words**, so 1024 tokens ≈ 700-750 words.
+
+Why tokens matter in this project:
+
+- BART can read at most **1024 tokens**. Longer input must be **truncated**.
+- FinBERT can read at most **512 tokens**; the project uses 128 per sentence, which is plenty.
+- Summary length limits (`max_length`, `min_length`) are counted in **tokens**, not words.
+
+Special tokens: BERT adds `[CLS]` at the start and `[SEP]` at the end; BART uses
+`<s>` and `</s>`. The `[CLS]` token's output is what BERT uses for classification.
+
+### 3.4 Embeddings
+
+Each token ID is turned into a vector of numbers (for BART-large, 1024 numbers;
+for BERT-base, 768). This vector is the **embedding**. The model learns embeddings
+so that tokens with related meanings end up close together.
+
+But a single fixed vector per word can't capture context ("bank" the lender vs.
+river "bank"). Transformers fix this: after each layer, every token's vector is
+updated using information from the other tokens, so the final vectors are
+**contextual embeddings**.
+
+Transformers also add **positional embeddings**, because attention by itself has no
+sense of word order. BART and BERT both use learned position embeddings, which is
+why they have a maximum length (1024 for BART, 512 for BERT): there is no
+position vector beyond that.
+
+### 3.5 Neural networks, logits and softmax
+
+A neural network layer computes `output = activation(W · input + b)`, where `W`
+(weights) and `b` (bias) are learned numbers. Stacking many layers lets the network
+learn complicated functions. "Deep" learning = many layers.
+
+For classification, the final layer outputs one raw score per class. These raw
+scores are called **logits**. They can be any real number. To turn them into
+probabilities we use **softmax**:
+
+```
+softmax(z_i) = e^(z_i) / Σ_j e^(z_j)
+```
+
+Worked example. FinBERT outputs logits for (positive, negative, neutral):
+
+```
+logits = [2.0, -1.0, 0.5]
+e^2.0 = 7.39,   e^-1.0 = 0.37,   e^0.5 = 1.65,   sum = 9.41
+probs  = [7.39/9.41, 0.37/9.41, 1.65/9.41] = [0.785, 0.039, 0.175]
+```
+
+The probabilities are all positive and sum to 1. In `sentiment.py`,
+`torch.softmax(logits, dim=-1)` does exactly this. The project keeps these
+probabilities instead of only the winning label, which is what makes the
+"confidence" and "net score" possible.
+
+**Training vs. inference.** *Training* adjusts weights using a loss function
+(cross-entropy for both BART and BERT) and an optimiser (Adam/AdamW) via
+backpropagation. *Inference* just runs inputs forward through fixed weights. **This
+project only does inference**: both models were already trained by others. That's
+called transfer learning (3.8).
+
+### 3.6 The Transformer and self-attention
+
+The **Transformer** (Vaswani et al., 2017, "Attention Is All You Need") is the
+architecture behind BART, BERT, GPT and most modern NLP. Its key idea is
+**self-attention**: every token looks at every other token and decides how much
+each one matters for understanding it.
+
+How it works for one token:
+
+1. From each token's vector, the model makes three vectors with learned matrices:
+   a **Query** (Q: "what am I looking for?"), a **Key** (K: "what do I contain?")
+   and a **Value** (V: "what information do I pass on?").
+2. The token's query is compared with every token's key using a dot product. A high
+   score means "relevant to me".
+3. Scores are scaled and passed through softmax to get **attention weights** that sum to 1.
+4. The output is the weighted sum of all tokens' values.
+
+As one formula:
+
+```
+Attention(Q, K, V) = softmax( Q · Kᵀ / √d_k ) · V
+```
+
+`√d_k` (square root of the key size) keeps the dot products from getting so large
+that softmax becomes nearly one-hot, which would make gradients tiny.
+
+Example of why this matters: in "Apple shares fell 2% after revenue **missed**
+estimates", the token "fell" can attend strongly to "shares" and "missed", so its
+contextual vector carries the meaning "stock price dropped because of a miss".
+
+**Multi-head attention:** the model runs several attention operations in parallel
+(16 heads in BART-large, 12 in BERT-base), each with its own Q/K/V matrices, so
+different heads can learn different relationships (grammar, which number belongs
+to which company, etc.). Their outputs are concatenated.
+
+A **Transformer layer** = multi-head attention → add & normalise (residual
+connection + layer normalisation) → a small feed-forward network → add & normalise.
+Models stack many of these layers.
+
+Why Transformers replaced RNNs/LSTMs: RNNs read one word at a time, so they're
+slow (no parallelism) and forget long-range information. Self-attention looks at all
+positions at once, trains in parallel on GPUs, and handles long-range links directly.
+The cost: attention is O(n²) in sequence length, which is one reason for the 1024/512
+token limits.
+
+### 3.7 Encoder, decoder, encoder-decoder
+
+| Type | What it does | Attention | Examples | Good for |
+|---|---|---|---|---|
+| **Encoder-only** | Reads the whole input and produces contextual vectors | Bidirectional: each token sees left and right | BERT, FinBERT | Classification, tagging |
+| **Decoder-only** | Generates text one token at a time | Causal: each token sees only earlier tokens | GPT | Free text generation |
+| **Encoder-decoder** (seq2seq) | Encoder reads the input; decoder writes the output while attending to the encoder | Encoder bidirectional; decoder causal + **cross-attention** to encoder | BART, T5, PEGASUS | Summarisation, translation |
+
+**Cross-attention** is the bridge: when the decoder writes each summary token, its
+queries attend to the encoder's outputs for the article, so it can "look back" at
+the article while writing.
+
+That's why the project uses **BART (encoder-decoder) for summarising** (input text →
+output text) and **FinBERT (encoder-only) for sentiment** (input text → one label).
+
+### 3.8 Pre-training, fine-tuning and transfer learning
+
+Training a large model from scratch needs billions of words and lots of GPU time.
+Instead:
+
+1. **Pre-training:** train on a huge general corpus with a self-supervised task
+   (no human labels needed, e.g. "fill in the masked word").
+2. **Fine-tuning:** continue training on a smaller labelled dataset for one task.
+3. **Transfer learning:** reuse the result. Knowledge of language from step 1
+   transfers to the task in step 2.
+
+This project uses two models that are *already* fine-tuned:
+
+- `facebook/bart-large-cnn`: BART pre-trained, then fine-tuned on **CNN/DailyMail**
+  (about 287,000 news articles paired with human-written bullet-point highlights).
+- `ProsusAI/finbert`: BERT, further pre-trained on financial news text, then
+  fine-tuned on the **Financial PhraseBank** (a few thousand financial-news sentences
+  labelled positive/negative/neutral by finance-literate annotators).
+
+**Is this still a deep-learning project if you didn't train anything?** Yes. You
+are applying deep neural networks (transformers with hundreds of millions of
+parameters), choosing architectures for each task, controlling decoding, handling
+token limits, aggregating model probabilities and evaluating outputs. Using
+pre-trained models is standard industry practice. Fine-tuning on financial
+summaries is listed as future work (section 11).
+
+### 3.9 BART
+
+**BART** (Lewis et al., 2019, Facebook AI) = **B**idirectional and **A**uto-**R**egressive
+**T**ransformer. It combines a BERT-like bidirectional encoder with a GPT-like
+left-to-right decoder.
+
+**How it was pre-trained (denoising autoencoder):** take normal text, corrupt it,
+and train the model to reconstruct the original. Corruptions included:
+
+- **Text infilling:** replace spans of text with a single `<mask>` token (the model
+  must also figure out how many words are missing).
+- **Sentence permutation:** shuffle the sentences.
+- Token masking, token deletion, document rotation.
+
+Reconstructing corrupted text teaches the model to understand the input *and*
+generate fluent output, which is exactly what summarisation needs.
+
+**BART-large in numbers:** 12 encoder layers + 12 decoder layers, hidden size 1024,
+16 attention heads, about **400 million parameters**, max input **1024 tokens**.
+`bart-large-cnn` reported ROUGE-1/2/L ≈ 44.2 / 21.3 / 40.9 on the CNN/DailyMail test
+set in the BART paper. (Those are *their* numbers on *their* dataset, not this
+project's; see section 7.)
+
+**The model file is about 1.6 GB.** For low-memory hosting, the project can switch
+to `sshleifer/distilbart-cnn-12-6`, a smaller "distilled" version with 6 decoder
+layers, by setting the `SUMMARIZER_MODEL` environment variable.
+
+### 3.10 BERT and FinBERT
+
+**BERT** (Devlin et al., 2018, Google) = **B**idirectional **E**ncoder
+**R**epresentations from **T**ransformers. Encoder-only. BERT-base has 12 layers,
+hidden size 768, 12 heads, about **110 million parameters**, max **512 tokens**.
+
+Pre-training tasks:
+
+- **Masked Language Modelling (MLM):** hide 15% of tokens; predict them from both
+  sides of context.
+- **Next Sentence Prediction (NSP):** given two sentences, was B really the next
+  sentence after A?
+
+For classification, a small linear layer is put on top of the `[CLS]` token's final
+vector and outputs one logit per class.
+
+**FinBERT** (`ProsusAI/finbert`, Araci 2019) is BERT adapted to finance:
+
+1. Further pre-trained on a corpus of financial news, so it learns finance vocabulary.
+2. Fine-tuned on the Financial PhraseBank for 3-class sentiment: **positive,
+   negative, neutral**.
+
+Why FinBERT instead of a general sentiment model? General models learned sentiment
+from movie or product reviews. In finance, "the company **cut** costs" is often
+positive, "volatility" or "liability" aren't necessarily negative, and "beat
+estimates" is positive. A general model gets many of these wrong. Also, general
+models usually only have positive/negative, while most financial news is neutral
+and factual, so a neutral class matters.
+
+**Important design consequence:** FinBERT was trained on **single sentences**. So
+the project scores each sentence separately and averages, instead of feeding a
+whole article (section 5, `sentiment.py`).
+
+### 3.11 How text is generated: greedy and beam search
+
+The decoder generates one token at a time. At each step it outputs a probability
+for every token in the vocabulary. How you choose tokens is the **decoding
+strategy**:
+
+- **Greedy:** always pick the single most likely next token. Fast, but can walk into
+  a dead end: a good first word can lead to a poor sentence overall.
+- **Beam search** (used here, `num_beams=4`): keep the **4 best partial summaries**
+  at every step. Extend each by possible next tokens, score all the candidates by
+  total log-probability, keep the best 4 again. At the end, return the best finished
+  one. It explores more options than greedy, so results are usually more fluent and
+  accurate.
+- **Sampling** (`do_sample=True`): pick randomly according to the probabilities.
+  More creative, less reliable. Not used: you want deterministic, faithful summaries.
+
+The generation settings used in `summarizer.py`:
+
+| Setting | Value | What it does |
+|---|---|---|
+| `num_beams` | 4 | Beam width (above) |
+| `max_length` | 56-142 tokens (depends on input) | Hard cap on summary length |
+| `min_length` | up to 30 tokens | The end-of-sequence token is blocked until this length |
+| `length_penalty` | 2.0 | Beam scores are divided by `length^2.0`. Since log-probabilities are negative, this makes longer sequences score better, countering beam search's bias towards very short outputs |
+| `no_repeat_ngram_size` | 3 | Never repeat the same 3-token phrase. Stops loops like "shares rose shares rose" |
+| `early_stopping` | True | Stop once `num_beams` finished candidates exist |
+
+These match the values `bart-large-cnn` was tuned with, so the model behaves as
+intended.
+
+---
+
+## 4. Architecture: the whole pipeline
+
+```
+                    ┌──────────────────────────────┐
+                    │  NewsAPI  /v2/everything      │  market query or "<company> AND (stock OR ...)"
+                    └──────────────┬───────────────┘
+                                   │ up to 30 article records (title, url, source, snippet)
+                                   ▼
+                    ┌──────────────────────────────┐
+  fetch_news.py     │ Parallel scraping, 8 threads │  BeautifulSoup: drop nav/footer/scripts,
+                    │ fallback: title+description  │  keep <p> > 60 chars, cap 4000 chars
+                    └──────────────┬───────────────┘
+                                   │ list of article dicts
+                                   ▼
+                    ┌──────────────────────────────┐
+  preprocess.py     │ clean → strip boilerplate     │
+                    │ → junk/notice → too short     │  each rejection counted in filter_stats
+                    │ → off-topic → not financial   │
+                    │ → near-duplicates (Jaccard)   │
+                    └──────────────┬───────────────┘
+                                   │ ~8-12 clean market articles
+                    ┌──────────────┴───────────────┐
+                    ▼                              ▼
+  summarizer.py  BART-large-CNN               FinBERT          sentiment.py
+                 beam search, 1 summary       per-sentence probs, headline ×2,
+                 per article (+ fallback)     averaged → label, confidence, score
+                    │                              │
+                    │                              ▼
+                    │                        insight.py: mood, net tone,
+                    │                        sector tone, top stories
+                    ▼                              │
+  evaluation.py  ROUGE vs source, number           │
+                 faithfulness, novel bigrams,      │
+                 compression                       │
+                    └──────────────┬───────────────┘
+                                   ▼
+  pipeline.py           one report dict (everything above + timings)
+                                   │
+            ┌──────────────────────┼─────────────────────────┐
+            ▼                      ▼                         ▼
+   daily_summary.py        save_output.py               app.py (Streamlit)
+   Markdown briefing       outputs/<time>.md + .json    tabs: Briefing, Quality,
+            │                      │                    Filter log, History
+            ▼                      ▼
+   main.py (CLI)           scheduler.py (repeats main.py every N hours)
+```
+
+**Key architectural idea:** there is exactly **one pipeline** (`pipeline.py`).
+The CLI, the scheduler and the web app all call it, so they can never disagree.
+(Before the refactor, `app.py` had its own copy of the model code.)
+
+**The data unit is a dict per article.** It starts with
+`{title, source, url, published_at, text, scraped, mock}` and the pipeline adds
+`summary, summary_method, sentiment, sectors, eval`. Keeping the headline and link
+attached is what lets the UI show clickable story cards.
+
+---
+
+## 5. File-by-file, function-by-function
+
+### `config.py`: all settings in one place
+
+Every tunable value lives here, and most can be overridden by environment variables
+(or a `.env` file, loaded by `python-dotenv`).
+
+| Setting | Default | Why |
+|---|---|---|
+| `SUMMARIZER_MODEL` | `facebook/bart-large-cnn` | Override for smaller hosting |
+| `SENTIMENT_MODEL` | `ProsusAI/finbert` | |
+| `DEFAULT_NUM_ARTICLES` | 30 | Fetch more than needed, since filtering removes many |
+| `SCRAPE_TIMEOUT_S` | 6 | Don't wait forever for a slow site |
+| `SCRAPE_WORKERS` | 8 | Number of parallel download threads |
+| `MAX_ARTICLE_CHARS` | 4000 | ≈ 700 words ≈ BART's 1024-token window |
+| `SUMMARY_MAX_TOKENS` / `MIN` | 142 / 30 | BART-CNN's tuned range |
+| `NUM_BEAMS` | 4 | Beam search width |
+| `SENTIMENT_MAX_SENTENCES` | 10 | FinBERT reads the headline + first 10 sentences |
+| `OUTPUT_DIR` | `outputs` | Where reports are saved |
+
+`get_api_key()` finds the NewsAPI key: first from Streamlit secrets (only if
+Streamlit is already running, checked with `"streamlit" in sys.modules` so the CLI
+doesn't import Streamlit), then from the `NEWS_API_KEY` environment variable. It
+ignores the placeholder value `your_newsapi_key_here`. **The key is never written
+in the code.** (It used to be; see section 9.)
+
+### `fetch_news.py`: getting the news
+
+**`BASE_QUERY`** is a NewsAPI search string:
+`("stock market" OR stocks OR shares OR earnings OR IPO OR NYSE OR NASDAQ OR Sensex OR Nifty OR "Federal Reserve" OR "S&P 500" OR "crude oil")`.
+
+**`build_query(topic)`**: with a topic (e.g. "Reliance") it returns
+`"Reliance" AND (stock OR shares OR earnings OR market OR revenue)`. The quotes force
+the exact name and the `AND (...)` keeps results about the market, not e.g. a
+Reliance sports sponsorship.
+
+**`fetch_real_news(api_key, num_articles, topic)`**:
+
+1. Calls `https://newsapi.org/v2/everything` with `language=en`,
+   `sortBy=publishedAt` (newest first), `pageSize` (max 100).
+2. If NewsAPI's JSON `status` isn't `"ok"`, prints its message and returns `[]`.
+3. **Scrapes all article URLs in parallel** with `ThreadPoolExecutor(max_workers=8)`
+   and `pool.map(fetch_full_article, urls)`. `map` returns results in the same
+   order as the input, so each body lines up with its item.
+4. For each item: skips `"[Removed]"` placeholders; uses the scraped body if
+   there is one, otherwise falls back to `title + description + content` from
+   NewsAPI; keeps it if longer than 100 characters.
+5. Returns dicts with `title, source, url, published_at, text, scraped, mock`.
+
+Why scrape at all? NewsAPI's free plan cuts `content` to about 200 characters and
+adds `[+1234 chars]`. That's not enough to summarise.
+
+**`fetch_full_article(url)`**: downloads one page and extracts the article text:
+
+1. `requests.get` with a browser-like `User-Agent` (some sites block the default
+   Python one) and a 6-second timeout.
+2. Non-200 response → `""`.
+3. If the server didn't declare a charset, use `apparent_encoding` (guessed from
+   the bytes). Otherwise `requests` assumes ISO-8859-1 and you get garbage like `â€™`
+   instead of `'`.
+4. Parse with BeautifulSoup; **delete** `script, style, nav, footer, header, aside,
+   form` tags (menus, ads, sign-up forms).
+5. Prefer the `<article>` element, else `<main>`, else the whole page.
+6. Take every `<p>` paragraph, keep those longer than 60 characters (short ones are
+   usually captions, bylines, "Share this").
+7. Return the joined text capped at 4000 characters, or `""` if it's under 150
+   characters (scrape probably failed or hit a paywall).
+8. Any exception → `""` (never crash the whole run because one site failed).
+
+**`MOCK_ARTICLES`**: 10 realistic sample articles (Tesla, Fed, Nvidia, HDFC, oil,
+Sensex, Apple, SEBI IPO, gold, Asian markets) with titles. Used when there's no
+API key or when you pass `--mock`. Lets you demo without internet or quota.
+
+**`get_news_articles(num_articles, topic, use_mock)`**: the entry point. Uses real
+news if a key exists and `use_mock` is false; falls back to the samples if NewsAPI
+returns nothing. Returns copies of the samples (`dict(a)`) so the pipeline can add
+fields without changing the originals.
+
+### `preprocess.py`: cleaning and filtering
+
+This is the rule-based "data quality" layer. **Garbage in, garbage out:** if a
+celebrity story gets through, FinBERT will happily score it and distort the market
+mood. Filtering is as important as the models.
+
+**Keyword lists:**
+
+| List | Effect | Examples |
+|---|---|---|
+| `BOILERPLATE_PHRASES` | Remove just **that sentence** | "cookie", "subscribe now", "privacy policy", "all rights reserved" |
+| `JUNK_PHRASES` | Reject the **whole article** | "annual general meeting", "op-ed", "will host a conference call", "commemorative coin" |
+| `STRONG_FINANCIAL_KEYWORDS` | Evidence it's market news | stock, share, ipo, nasdaq, sensex, earnings, dividend, federal reserve, merger... |
+| `HARD_BLOCKERS` | **One** match rejects | bitcoin, ethereum, crypto, nft, f-35... |
+| `SOFT_BLOCKERS` | **Two different** matches reject | celebrity, movie, cricket, recipe, hotel, wedding... |
+
+Why soft blockers need two: a real market story might mention one ("the hotel chain's
+shares rose"), but two lifestyle words together signal a lifestyle story.
+
+**`_compile(words)`**: builds one regular expression that matches any of the words
+**as whole words**, optionally with a plural `s`/`es`:
+
+```
+(?<![a-z0-9])(?:word1|word2|...)(?:s|es)?(?![a-z0-9])
+```
+
+- `(?<![a-z0-9])` is a **negative lookbehind**: the character before the match must
+  not be a letter or digit, i.e. the match starts at a word boundary.
+- `(?![a-z0-9])` is a **negative lookahead**: the match must end at a word boundary.
+- Words are sorted longest first so "stock market" is tried before "stock".
+- `re.escape` makes characters like `&` in "s&p" literal.
+
+This replaced plain substring checks (`"eth" in text`), which were a serious bug
+(section 9).
+
+**`clean_text(text)`**:
+
+1. `html.unescape`: turns `S&amp;P` into `S&P`, `&#39;` into `'`.
+2. Removes NewsAPI's `[+1234 chars]` marker.
+3. Collapses all whitespace (newlines, tabs, double spaces) into single spaces.
+4. Caps at 4000 characters.
+
+**`split_sentences(text)`**: splits after `.`, `!` or `?` when followed by
+whitespace and then a capital letter, digit or quote. That rule avoids splitting
+"3.5%" (no space after the dot) and most mid-sentence dots. Simple but good enough;
+it's used by boilerplate stripping, quality checks, sentiment and the Lead-N
+fallback.
+
+**`strip_boilerplate(text)`**: drops sentences containing a boilerplate phrase and
+keeps the rest. Before, one cookie-banner sentence rejected an entire good article.
+
+**`is_junk(text)`**: true if any junk phrase appears (substring is fine here: they're
+long, specific phrases).
+
+**`is_quality_article(text)`**: at least **35 words** and **2 sentences**. Filters
+fragments and headline-only items.
+
+**`has_negative_content(text)`**: true if any hard blocker matches, or two
+**different** soft blockers match (`len(set(findall(...))) >= 2`).
+
+**`_singular(w)` and `financial_keyword_hits(text)`**: count **distinct** market
+keywords, treating "share" and "shares" as one. Without this, a book list that said
+"shares a list" and "share picks" scored 2 and passed.
+
+**`is_financial_news(text, title)`**: the relevance rule:
+
+```
+body_hits = distinct keywords in (title + text)
+keep if body_hits >= 2 AND (title has >= 1 keyword OR body_hits >= 4)
+```
+
+In words: real market news either **says so in the headline**, or is **dense** with
+market terms. If no title is given, the first sentence is used as the headline.
+This was tuned on a live run where a rapper's bail story passed the old "any 2
+keywords" rule thanks to "bond" (bail bond) and "earnings".
+
+**Near-duplicate removal: `_shingles`, `jaccard`, `deduplicate`.** The same Reuters
+story often appears on five sites with small edits.
+
+- A **shingle** is a sequence of 3 consecutive words. `_shingles` takes the first
+  80 words (lower-cased, punctuation removed) and returns the set of all 3-word
+  shingles.
+- **Jaccard similarity** of two sets = size of intersection / size of union. 1 =
+  identical, 0 = nothing in common.
+- `deduplicate` keeps an article only if its Jaccard similarity with **every**
+  already-kept article is below **0.5**. First one wins.
+
+Worked example: "Tesla shares rose 8% today" vs. "Tesla shares rose 9% today".
+Shingles A = {tesla shares rose, shares rose 8, rose 8 today};
+B = {tesla shares rose, shares rose 9, rose 9 today}. Intersection = 1, union = 5,
+Jaccard = 0.2. On real 80-word openings, syndicated copies typically score well
+above 0.5 and different stories well below it.
+
+Why shingles and not single words? Two different stories about the Fed share many
+single words ("fed", "rates", "inflation"), but rarely the same 3-word sequences.
+
+**`filter_articles(articles)`**: runs everything in this order and returns
+`(kept_articles, stats)`:
+
+1. `clean_text` → `strip_boilerplate`
+2. `is_junk` (on headline + text) → reason `junk`
+3. `is_quality_article` (on text) → reason `too_short`
+4. `has_negative_content` (on headline + text) → reason `off_topic`
+5. `is_financial_news(text, title)` → reason `not_financial`
+6. `deduplicate` → reason `duplicate`
+
+`stats` counts each reason, e.g.
+`{"fetched": 30, "junk": 1, "too_short": 0, "off_topic": 3, "not_financial": 14, "duplicate": 0, "kept": 12}`.
+The app's **Filter log** tab charts it. Cheap checks run before expensive ones, and
+dedup runs last so it only compares articles that survived.
+
+`preprocess_articles(articles)` is a backward-compatible wrapper that returns only
+the list.
+
+### `summarizer.py`: BART summaries
+
+**`load_summarizer()`** decorated with `@lru_cache(maxsize=1)`:
+
+- Loads the tokenizer (`AutoTokenizer`) and model (`AutoModelForSeq2SeqLM`) from
+  Hugging Face (downloaded once, then cached on disk in `~/.cache/huggingface`).
+- Uses the GPU if `torch.cuda.is_available()`, else CPU.
+- Calls `model.eval()`: switches off training-only behaviour like dropout, so
+  outputs are deterministic.
+- `lru_cache` means the first call loads the model and every later call returns the
+  same object instantly. **Loading happens on first use, not at import**, so
+  `import summarizer` is cheap (tests and the app import it freely).
+
+`Auto*` classes read the model's config and pick the right architecture, so
+switching to DistilBART needs no code change.
+
+**`summarize_article(text)`** returns `(summary, method)`:
+
+1. **Tokenise** with `max_length=1024, truncation=True`. This is exact token-level
+   truncation at BART's limit (the old code guessed with word counts).
+2. `n_tokens` = input length in tokens.
+3. **Length budget:**
+   `max_len = max(56, min(142, int(n_tokens * 0.75)))` and
+   `min_len = min(30, n_tokens // 3)`.
+   Long articles get up to 142 tokens; short ones get proportionally less, but
+   never under 56. The earlier formula (`n_tokens // 2`) was too tight for short
+   articles and cut summaries mid-sentence.
+4. `torch.no_grad()`: no gradient bookkeeping during inference, so it uses less
+   memory and runs faster.
+5. `model.generate(...)` with the beam-search settings from section 3.11.
+6. `tokenizer.decode(..., skip_special_tokens=True)` turns token IDs back into text.
+7. **`trim_to_sentence`**: if the summary doesn't end with `.`, `!`, `?` or a
+   quote, it was cut by the length limit, so drop the unfinished last sentence (if
+   there's more than one).
+8. If anything fails, or the summary is empty, **fall back** to
+   `lead_sentences(text)`, the first 2 sentences, and report
+   `method="lead-2 fallback"`. The UI shows a note when that happens.
+
+**`summarize_articles(texts, progress)`** returns **one result per input, in
+order**, and reports progress for the app's progress bar. "One per input" is
+deliberate: the old version skipped failures, which misaligned summaries with
+their articles (section 9).
+
+### `sentiment.py`: FinBERT scores
+
+**`load_sentiment_model()`**: same lazy, cached loading pattern, with
+`AutoModelForSequenceClassification`. It also reads `model.config.id2label`
+(for FinBERT: 0 → positive, 1 → negative, 2 → neutral) so labels are never
+hard-coded by index.
+
+**`score_sentences(sentences, batch_size=16)`**:
+
+- Processes sentences in **batches of 16**: one forward pass handles 16 sentences,
+  much faster than one at a time.
+- `padding=True` pads shorter sentences in a batch to the same length (an
+  attention mask tells the model to ignore the padding); `truncation=True,
+  max_length=128` caps very long "sentences".
+- `softmax` over the logits → a dict of probabilities per sentence.
+
+**`aggregate(prob_rows, weights)`** combines sentence probabilities into one
+article result using a **weighted average**:
+
+```
+P(class) = Σ (weight_i × P_i(class)) / Σ weight_i
+label      = class with the highest averaged probability
+confidence = that highest probability
+score      = P(positive) − P(negative)        # net tone, from −1 to +1
+```
+
+With no sentences it returns NEUTRAL with score 0.
+
+**`analyze_all_sentiments(articles)`**:
+
+1. For each article: take the first 10 sentences, plus the **headline with weight 2**
+   (sentences weight 1). The headline is written to convey the story's main point.
+2. **Flatten** all sentences from all articles into one list, and remember for each
+   article where its sentences start, how many there are and their weights (`plan`).
+3. Score the whole list in batches (efficient), then slice the results back per article.
+4. Aggregate each slice.
+
+**Why sentence-level instead of the whole article?**
+
+- FinBERT was trained on single sentences, so that's where it's most accurate.
+- BERT's 512-token limit would cut long articles anyway.
+- Averaging probabilities shows **how strongly** and **how consistently** an article
+  leans. An article with one negative sentence among nine neutral ones comes out
+  mildly negative, not fully negative.
+
+Worked example (illustrative numbers). Headline (weight 2) has P(pos) = 0.90,
+P(neg) = 0.02; two body sentences (weight 1 each) have P(pos) = 0.10 and 0.30,
+P(neg) = 0.05 and 0.10. Total weight = 4.
+
+```
+P(pos) = (2×0.90 + 0.10 + 0.30) / 4 = 0.55
+P(neg) = (2×0.02 + 0.05 + 0.10) / 4 = 0.0475
+P(neu) = 1 − 0.55 − 0.0475 = 0.4025
+label = POSITIVE, confidence = 0.55, score = 0.55 − 0.0475 ≈ +0.50
+```
+
+### `insight.py`: from article scores to market mood
+
+**`SECTOR_KEYWORDS`** maps 7 sectors to keywords: Technology, Banking & Finance,
+Energy & Commodities, Auto & EV, Macro & Policy, Pharma & Health, Consumer & Retail.
+`detect_sectors(text)` returns every sector whose keywords appear as whole words
+(an article can belong to several). Whole-word matching matters: "ai" must not match
+"ch**ai**rman".
+
+**`_mood(score, n_pos, n_neg, total)`**: the mean net score decides the mood:
+
+| Condition (checked in this order) | Mood |
+|---|---|
+| mean score ≥ +0.25 | positive |
+| mean score ≤ −0.25 | negative |
+| min(#positive, #negative) / total ≥ 0.3 | **mixed** (strong stories on both sides) |
+| mean score ≥ +0.08 | cautiously positive |
+| mean score ≤ −0.08 | cautiously negative |
+| otherwise | neutral |
+
+The "mixed" rule exists because an average can hide disagreement: 3 strongly
+positive and 3 strongly negative stories average to about 0, but "neutral" would
+be the wrong description.
+
+**Why average the scores instead of counting labels?** The original version counted
+labels, so a 51%-positive article counted the same as a 99%-positive one. Using
+`P(pos) − P(neg)` weights each story by FinBERT's confidence.
+
+**`generate_market_insight(articles, sentiments)`** returns:
+
+- `counts` of POSITIVE/NEGATIVE/NEUTRAL, `score` (mean net tone), `mood`
+- `sectors`: for each sector, number of articles and mean score, sorted by number of
+  articles then strength
+- `text`: the mood sentence, plus "Coverage of X is upbeat" / "Y coverage is weaker"
+  for sectors with **at least 2 articles** and **|score| ≥ 0.2** (so one article
+  can't define a sector)
+- `top_positive` / `top_negative`: headlines of the most extreme stories, only if
+  beyond ±0.2
+- `disclaimer`: "not a forecast or financial advice"
+
+`format_insight(ins)` renders this as plain text for the report.
+
+### `evaluation.py`: measuring summary quality
+
+Explained in depth in section 7. The functions:
+
+- `_scorer`: one `RougeScorer` for ROUGE-1, ROUGE-2, ROUGE-L with **Porter
+  stemming** (so "markets"/"market" and "falling"/"fall" match; irregular forms like
+  "rose"/"rising" don't), created once at import.
+- `evaluate_summary(original, summary)`: ROUGE of a summary against its source.
+- `extract_numbers(text)`: finds numbers with the regex `\d[\d,]*(?:\.\d+)?` and
+  normalises them: remove commas (`480,000` → `480000`), drop a trailing dot, drop
+  trailing zeros after a decimal point (`2.50` → `2.5`).
+- `number_faithfulness(original, summary)`: share of the summary's numbers found in
+  the source. `None` if the summary has no numbers.
+- `unsupported_numbers(original, summary)`: the summary numbers not in the source
+  (shown as a warning in the app).
+- `novel_bigram_ratio(original, summary)`: share of the summary's word pairs that
+  don't occur in the source.
+- `evaluate_all(originals, summaries)`: all metrics per article, averages (ignoring
+  `None`), and `flagged` = how many summaries have an unsupported number.
+
+### `pipeline.py`: the one end-to-end run
+
+**`run_pipeline(num_articles, topic, use_mock, articles, progress)`**:
+
+1. **Fetch** (skipped if `articles` is passed in, which the app does because it
+   caches the fetch, and the tests do with sample data).
+2. **Filter** → `clean, stats`. Build the `report` skeleton. If nothing is left,
+   return early with an empty report.
+3. **Summarise** each clean article (progress fraction goes from 0.2 to 0.8).
+4. **Sentiment** for all clean articles.
+5. **Evaluate** each summary against its own article.
+6. **Attach** results to each article dict with one `zip` over aligned lists:
+   `summary, summary_method, sentiment, sectors, eval`.
+7. **Insight** from the articles and sentiments.
+8. Record **timings** (`time.perf_counter`) for fetch, summarise, sentiment and total.
+
+`progress(stage, fraction)` is an optional callback. The CLI doesn't pass one; the
+app passes one that updates its progress bar. This keeps the pipeline free of any
+UI code.
+
+The **report dict**:
+
+```python
+{
+  "generated_at": "2026-12-03T02:20:16",
+  "topic": "",                      # or e.g. "Nvidia"
+  "data_source": "NewsAPI",         # or "Sample data"
+  "models": {"summarizer": "...", "sentiment": "..."},
+  "filter_stats": {...},
+  "articles": [ {title, source, url, published_at, text, scraped, mock,
+                 summary, summary_method, sentiment, sectors, eval}, ... ],
+  "insight": {...},
+  "evaluation": {"avg": {...}, "flagged": 0},
+  "timings": {"fetch_s": ..., "summarize_s": ..., "sentiment_s": ..., "total_s": ...}
+}
+```
+
+### `daily_summary.py`: the Markdown briefing
+
+`generate_daily_summary(report)` writes a readable report: a title with date and
+topic, the source and article count, the market-mood block, one section per story
+(headline, source, date, sentiment with confidence, summary, link), and a "Summary
+quality" section. If no articles survived, it says so instead.
+
+### `save_output.py`: saving and history
+
+- **`_output_dir()`**: tries `outputs/`, then a folder in the system temp directory.
+  It tests each by actually writing and deleting a small file, because "the folder
+  exists" doesn't mean "I can write to it" (Streamlit Cloud's file system is
+  read-only except for temp). The old check, `os.path.exists("/tmp")`, was always
+  true on Linux and Mac, so local runs there never saved to `outputs/`.
+- **`save_report(report, markdown)`**: writes `YYYY-MM-DD_HHMMSS.md` and `.json`.
+  The timestamp includes the time so several runs per day don't overwrite each other.
+- **`load_history(limit)`**: reads past `.json` files, newest first, and returns
+  small rows (time, topic, source, article count, mood, score) for the History tab.
+  Unreadable files are skipped.
+- `save_summary(text)`: the old plain-text save, kept so older code still works.
+
+### `main.py`: command-line interface
+
+Uses `argparse`:
+
+```
+python main.py                      # market-wide, live news
+python main.py --topic "Reliance"   # one company or sector
+python main.py --num 50             # request more articles
+python main.py --mock               # sample articles
+python main.py --no-save            # don't write to outputs/
+```
+
+It runs the pipeline, prints the Markdown report and timings, and saves if any
+articles were analysed. `sys.stdout.reconfigure(encoding="utf-8")` stops the
+Windows console from crashing on characters like "₹" or "—". `main(argv)` accepts
+an argument list so `scheduler.py` can call it directly.
+
+### `scheduler.py`: repeated runs
+
+`run_daily(interval_hours, runs, topic)` loops: run `main`, sleep, repeat. Each run
+is wrapped in `try/except` with `traceback.print_exc()`, so one failure (site down,
+network error) is logged and the scheduler keeps going. `--runs N` stops after N
+runs, handy for a demo: `python scheduler.py --hours 0.02 --runs 2`.
+
+For real use, the docstring recommends the OS scheduler (Windows Task Scheduler or
+cron) running `python main.py`, because a Python `sleep` loop dies if the machine
+restarts or the process crashes.
+
+### `app.py`: the Streamlit web app
+
+**How Streamlit works:** you write a normal Python script. Every time the user
+interacts (clicks, types), Streamlit **reruns the whole script from top to bottom**.
+That's simple, but it means expensive work must be cached and results must be kept
+somewhere that survives reruns.
+
+**Caching:**
+
+- `@st.cache_resource` on `load_models()`: for objects that should exist **once per
+  server process** and be shared (models, database connections). BART and FinBERT
+  load once, not on every click.
+- `@st.cache_data(ttl=900)` on `cached_fetch(num, topic, use_mock)`: for **data**,
+  keyed by the function's arguments, expiring after 900 s (15 minutes). Clicking
+  "Generate" again with the same settings within 15 minutes reuses the articles, which
+  saves NewsAPI quota (100 requests/day on the free plan).
+
+**`st.session_state`** keeps the last report across reruns. Without it, changing the
+sentiment filter (which triggers a rerun) would make the report vanish.
+
+**Layout:**
+
+- **Sidebar:** topic box, "Articles to fetch" slider (10-100), "Use sample articles"
+  toggle (forced on if no API key), Generate button, model names.
+- **Progress bar** driven by the pipeline's `progress` callback.
+- **Briefing tab:** metrics (mood, net tone, counts), the insight sentence and
+  disclaimer, a tone-by-sector table, a filter to show only positive/negative/neutral
+  stories, and one card per story, sorted by how strong its sentiment is. Each card
+  has a clickable headline, a coloured sentiment badge with confidence, source, date,
+  sectors, the summary, a warning if the summary has a number not in the source, and
+  the original text in an expander. Download buttons for `.md` and `.json`.
+- **Summary quality tab:** average ROUGE-1/2/L, number faithfulness, abstractiveness,
+  compression, a per-article table, and run times. It states clearly that ROUGE here
+  is "against the source".
+- **Filter log tab:** bar chart of why articles were dropped.
+- **History tab:** table of past runs and a line chart of net tone over time (live
+  runs only, so sample-data runs don't pollute the trend).
+
+### `benchmark.py`: reference-based evaluation
+
+Live news has no "correct" summary, so the app can't compute standard ROUGE. This
+script can:
+
+1. Streams the **CNN/DailyMail 3.0.0 test set** with the `datasets` library
+   (`streaming=True`, so it doesn't download the whole dataset).
+2. Keeps finance-related articles: at least 3 distinct market keywords in the
+   first 3000 characters.
+3. For each article, makes a BART summary and a **Lead-3** baseline.
+4. Computes ROUGE of each against the **human-written highlights** (the reference).
+5. Prints and saves the averages to `outputs/benchmark.json`.
+
+If BART scores above Lead-3, the neural model adds value over the trivial baseline.
+Run it with `pip install datasets` then `python benchmark.py --n 50`.
+
+### `tests/`: automated tests (pytest)
+
+16 tests, about 1 second, no model downloads needed:
+
+- `test_preprocess.py`: whole-word matching (the "whether"/"transport" cases), crypto
+  still blocked, the 2-keyword rule, live false positives (bail story, book list)
+  rejected while a keyword-dense CFO story is kept, HTML entity cleaning, boilerplate
+  stripping, near-duplicate removal, and filter stats adding up.
+- `test_insight_eval.py`: positive and mixed moods, empty input, sector whole-word
+  matching ("chairman" ≠ AI), probability aggregation, number extraction and
+  faithfulness, and evaluation alignment.
+- `test_pipeline.py`: the whole pipeline end-to-end with **stubbed models**
+  (`monkeypatch` replaces BART and FinBERT with fake functions), checking that every
+  article gets a title, summary and sentiment and that the report renders.
+
+`conftest.py` adds the project folder to Python's import path so tests can
+`import preprocess` etc.
+
+Why stub the models in tests? Tests should be fast and test **your logic**
+(filtering, alignment, aggregation), not Hugging Face's models. The real models were
+checked with full runs (section 10).
+
+### Other files
+
+| File | Purpose |
+|---|---|
+| `requirements.txt` | Runtime packages, with minimum versions |
+| `requirements-dev.txt` | Adds `pytest` and `datasets` (for tests and benchmark) |
+| `.env.example` | Template for `.env` (API key, optional model override) |
+| `.gitignore` | Keeps `.env`, `secrets.toml`, `outputs/`, `.venv/`, caches out of git |
+| `.streamlit/secrets.toml` | API key for Streamlit (git-ignored) |
+| `README.md` | Setup, usage, deployment |
+| `howto.txt` | The shortest version of the README |
+
+---
+
+## 6. Following one article through the pipeline
+
+Take the sample Tesla article.
+
+**1. Fetched** (sample data, so no scraping):
+
+```
+title: "Tesla shares jump after record deliveries"
+text:  "Tesla shares rose 8% after record quarterly deliveries of 480,000 units beat
+        analyst expectations. Investor confidence surged as the EV maker posted strong
+        revenue and profit margins for Q4. Analysts said the delivery numbers eased
+        concerns about slowing demand in China and Europe."
+```
+
+**2. Filtered:**
+
+- `clean_text`: nothing to unescape; whitespace already clean.
+- `strip_boilerplate`: no boilerplate sentences.
+- `is_junk`: no junk phrases → pass.
+- `is_quality_article`: 43 words, 3 sentences → pass (needs ≥ 35 and ≥ 2).
+- `has_negative_content`: no crypto, at most one soft word → pass.
+- `is_financial_news`: the title contains "shares" (→ "share"); the body adds
+  quarterly, analyst, investor, revenue, profit... → pass.
+- `deduplicate`: no other article overlaps → kept.
+
+**3. Summarised by BART:**
+
+```
+"Tesla shares rose 8% after record quarterly deliveries of 480,000 units. Analysts
+ said the delivery numbers eased concerns about slowing demand in China and Europe."
+```
+
+Notice it dropped the middle sentence and shortened the first: compression with
+light rewriting.
+
+**4. Sentiment:** the headline (weight 2) and 3 sentences go through FinBERT; the
+averaged result was **POSITIVE, 69% confidence**.
+
+**5. Sectors:** "tesla", "ev", "deliveries" → **Auto & EV**.
+
+**6. Evaluation:** numbers in the summary {8, 480000} are both in the source →
+faithfulness 100%, nothing flagged.
+
+**7. Insight:** this article contributes its net score to the overall mean and to the
+Auto & EV sector score.
+
+**8. Output:** appears as a card in the app and a "### 1. Tesla shares jump..."
+section in the Markdown report.
+
+---
+
+## 7. Evaluation: what every number means
+
+### 7.1 ROUGE
+
+**ROUGE** (Recall-Oriented Understudy for Gisting Evaluation, Lin 2004) is the
+standard summarisation metric. It counts overlapping words between a generated
+summary and a **reference** summary.
+
+- **ROUGE-1:** overlap of single words (unigrams). Measures content coverage.
+- **ROUGE-2:** overlap of word pairs (bigrams). Rewards getting phrases right, so
+  it's stricter.
+- **ROUGE-L:** based on the **Longest Common Subsequence** (LCS), the longest
+  sequence of words appearing in both in the same order, not necessarily
+  adjacent. Rewards sentence-level structure.
+
+Each comes as **precision**, **recall** and **F-measure**:
+
+```
+precision = overlap / words in the generated summary   (how much of what I wrote is right)
+recall    = overlap / words in the reference           (how much of the reference I covered)
+F1        = 2 × P × R / (P + R)                        (balance of both)
+```
+
+The project reports the **F-measure**.
+
+Worked example (ROUGE-1):
+
+```
+reference: "tesla shares rose 8% on record deliveries"      (7 words)
+generated: "tesla shares jumped 8% after record deliveries" (7 words)
+overlap:   tesla, shares, 8, record, deliveries = 5
+P = 5/7 = 0.714,  R = 5/7 = 0.714,  F1 = 0.714
+```
+
+(The scorer lower-cases, drops punctuation like "%", and stems words, so "markets"
+and "market" would match. "rose" and "jumped" don't: ROUGE has no idea they mean
+the same thing, which is its main weakness.)
+
+ROUGE-2 for the same pair: reference bigrams {tesla shares, shares rose, rose 8,
+8 on, on record, record deliveries}; generated {tesla shares, shares jumped,
+jumped 8, 8 after, after record, record deliveries}; overlap = 2 → 2/6 = 0.333.
+
+### 7.2 The key subtlety: "ROUGE against the source"
+
+ROUGE needs a **reference summary written by a human**. Live news doesn't have one.
+So inside the app, each summary is compared with **its own source article**. This
+is a different measurement:
+
+- **Precision** is high (most summary words come from the article).
+- **Recall** is low (a short summary can't contain most of the article's words).
+- So the F-measure mostly reflects **how long the summary is relative to the
+  article**, and how much it copies.
+
+That's why sample articles (short, around 50 words) gave ROUGE-1 ≈ 0.79 while live
+articles (long, scraped) gave ≈ 0.41. That isn't BART getting worse; the summaries
+are just a smaller fraction of longer articles.
+
+**How to say this in an interview:** "Live news has no reference summaries, so the
+app reports ROUGE against the source as a sanity check and labels it that way. For
+the real, reference-based score, I wrote `benchmark.py`, which evaluates on the
+CNN/DailyMail test set against human highlights and compares with the Lead-3
+baseline." This shows you understand the metric, which is a strong signal.
+
+### 7.3 Number faithfulness (hallucination check)
+
+**Hallucination** = the model states something not supported by the source. In
+financial news, the most damaging hallucination is a **wrong number**: "shares rose
+18%" instead of "8%".
+
+The check: extract all numbers from the summary and from the source, normalise
+them, and compute
+
+```
+faithfulness = |numbers in summary ∩ numbers in source| / |numbers in summary|
+```
+
+Examples, from the tests:
+
+```
+source:  "Tesla delivered 480,000 cars and shares rose 8% to $250.50."
+summary: "Tesla delivered 480,000 cars; shares rose 8%."  → {480000, 8} ⊆ source → 1.0
+summary: "Shares rose 12%."                              → {12} not in source → 0.0, flags "12"
+summary: "Shares rose."                                  → no numbers → None (n/a)
+```
+
+Limits: it only checks numbers, not names or claims ("Apple" vs. "Google" wouldn't
+be caught), and a number that appears elsewhere in the article could be misused in
+the wrong context. More thorough factual-consistency methods exist (NLI-based or
+question-answering-based checkers); see future work.
+
+### 7.4 Novel bigrams (abstractiveness)
+
+```
+novel_bigrams = |summary bigrams not in source| / |summary bigrams|
+```
+
+0% = pure copy-and-paste; higher = more rewriting. This project measured about
+4-5%, i.e. BART-CNN mostly selects and trims sentences. That's typical for this
+model: the CNN/DailyMail highlights it learned from are themselves close to the
+article text.
+
+### 7.5 Compression
+
+```
+compression = words in summary / words in source
+```
+
+65% on the short samples, about 30% on live articles. Lower means more condensed.
+
+### 7.6 Sentiment evaluation
+
+The project does **not** measure FinBERT's accuracy itself (there are no labels
+for live news). FinBERT's accuracy was established by its authors on the Financial
+PhraseBank. What the project adds is a better **use** of the model: sentence-level
+scoring, headline weighting and confidence-weighted aggregation. To evaluate this
+properly you would hand-label a sample of articles and measure accuracy/F1 (future
+work).
+
+---
+
+## 8. Engineering decisions and why
+
+| Decision | Why |
+|---|---|
+| Fetch 30, expect ~10 | Filtering legitimately removes half or more; asking for 5 (as early versions did) left only 3 |
+| Scrape in parallel with threads | Downloading is **I/O-bound** (waiting on the network). Python's GIL is released while waiting, so 8 threads give close to 8× speed. 30 × 6 s timeout sequentially could take 3 minutes |
+| Threads, not processes | Processes help CPU-bound work. Here the CPU is idle while waiting, and threads are lighter |
+| Rules before models | Rules are fast, transparent and explainable. No point spending a 400M-parameter model on a cookie banner |
+| Whole-word regex | Substring matching caused false rejections (section 9) |
+| Strip boilerplate sentences instead of rejecting articles | One "subscribe now" line shouldn't throw away a good article |
+| Jaccard on 3-word shingles | Catches syndicated copies without needing another model; easy to explain |
+| Auto classes + `generate` instead of `pipeline()` | Exact control over token truncation and decoding; works the same across Transformers versions; makes the deep-learning steps visible |
+| Lazy loading with `lru_cache` | Importing a module shouldn't load 2 GB of weights; CLI, tests and app share one copy |
+| `model.eval()` + `torch.no_grad()` | Deterministic output, less memory, faster inference |
+| Beam search, no sampling | Summaries must be faithful and repeatable |
+| Token-aware length budget | Long articles get full summaries; short ones don't get padded or cut mid-sentence |
+| Keep failed summaries as a Lead-2 fallback | Keeps lists aligned, and the user still gets something, clearly marked |
+| Sentence-level FinBERT | Matches its training data; no 512-token truncation; shows how strongly an article leans |
+| Headline weight 2 | Headlines carry the story's main point |
+| Net score = P(pos) − P(neg) | Uses confidence; one number per article that can be averaged |
+| "Mixed" mood rule | Averages hide disagreement |
+| Sector needs ≥ 2 articles | One article shouldn't define a whole sector |
+| One `pipeline.py` | CLI, scheduler and app can't drift apart; easy to test |
+| Dicts with title/url | The UI can link to the source and users can verify |
+| Save JSON as well as Markdown | Machine-readable history for the trend chart |
+| `cache_resource` for models, `cache_data(ttl=900)` for news | Different lifetimes: models forever, news for 15 minutes (saves API quota) |
+| Secrets in `.env` / `secrets.toml`, git-ignored | Keys must never be in source code |
+| Disclaimer everywhere | It summarises tone; it doesn't advise |
+
+---
+
+## 9. Bugs found and fixed (good interview stories)
+
+Interviewers love "tell me about a bug you found". These are real ones from this
+project.
+
+1. **"eth" matched "whether".** The crypto blocker used substring matching, so any
+   article containing "whether", "together", "method" or "Netherlands" was rejected
+   as crypto; "sport" matched "transport" and "bear" matched "bearing". A normal
+   Infosys earnings story was being thrown away. **Fix:** whole-word regex with
+   lookarounds, plus a regression test.
+
+2. **Summaries attached to the wrong article.** `summarize_articles` skipped failed
+   summaries, so if article 3 failed, summary 4 was paired with article 3 by the
+   later `zip` for ROUGE and display. **Fix:** always return one result per input,
+   with a Lead-2 fallback.
+
+3. **`S&amp;P` became `S P`.** The cleaner deleted HTML entities instead of decoding
+   them. **Fix:** `html.unescape`.
+
+4. **Articles were truncated to 1,500 characters**, about a third of what BART can
+   read. **Fix:** 4,000 characters plus exact token-level truncation.
+
+5. **Summaries cut mid-sentence** ("...orders for H"). The length budget of half the
+   input was too small for short articles. **Fix:** a 75% budget with a floor of 56
+   tokens, and trimming any unfinished last sentence.
+
+6. **Off-topic articles in live news.** A celebrity bail story ("bail **bond**",
+   "**earnings**") and a book list ("shares a list") passed the "any 2 keywords"
+   rule, partly because "share" and "shares" counted as two. **Fix:** count
+   singular/plural once; require a keyword in the headline or 4+ distinct keywords.
+
+7. **API key hard-coded in source.** `fetch_news.py` set the key in code, so it
+   would have been published with the repository. **Fix:** read from
+   `.env`/secrets only, git-ignore them, and rotate the old key.
+
+8. **Saving never used `outputs/` on Linux/Mac.** `os.path.exists("/tmp")` is always
+   true there. **Fix:** probe for a writable folder.
+
+9. **Garbled characters from scraping** (`â€™`). Pages without a declared charset
+   were decoded as ISO-8859-1. **Fix:** use the detected encoding.
+
+10. **Duplicate model code in the app.** **Fix:** a single shared pipeline.
+
+A good way to tell any of these: **symptom → investigation → root cause → fix →
+how you prevented it coming back (a test)**.
+
+---
+
+## 10. Real results
+
+**Sample data (10 articles, CPU):**
+
+- All 10 kept by the filter.
+- Mood: **cautiously positive**, net tone **+0.22** (6 positive, 2 negative, 2 neutral).
+- Sectors: Technology +0.38 (3 articles), Macro & Policy −0.26 (3), Energy &
+  Commodities +0.13 (2), Banking +0.78 (1), Auto & EV +0.52 (1).
+- Most positive story: Nvidia all-time high. Most negative: Asian markets slide (96% negative).
+- Summary checks vs. source: ROUGE-1 0.785, ROUGE-2 0.753, ROUGE-L 0.785;
+  number faithfulness 100%; novel bigrams 4%; compression 65%.
+- Time: summarise 36.7 s, sentiment 2.9 s, total about 40 s.
+
+**Live NewsAPI run (30 articles, CPU):**
+
+- Filter: 30 fetched → 1 junk, 3 off-topic, 14 not financial → 12 kept. After the
+  stricter relevance rule from that run, those 12 became 9 (the bail story, the book
+  list and a borderline EV-battery piece were removed).
+- Mood: cautiously positive, +0.17 (4 positive, 0 negative, 8 neutral). Most live
+  financial news is factual, so **neutral dominates**, which is realistic.
+- vs. source: ROUGE-1 0.412, ROUGE-2 0.390, ROUGE-L 0.403; number faithfulness 100%
+  (0 flagged); novel bigrams 5.3%; compression 29.5%.
+- Time: summarise 83.6 s, sentiment 4.9 s, total 88.6 s. **BART is the bottleneck**
+  (roughly 4-8 s per article on CPU with 4 beams); FinBERT is fast.
+
+**Reference-based benchmark:** not yet run. Run `python benchmark.py --n 50` and
+quote *those* numbers when asked for ROUGE. Don't quote the BART paper's numbers
+as yours.
+
+---
+
+## 11. Limitations and future work
+
+**Limitations (say these honestly when asked):**
+
+- No reference summaries for live news, so the app's ROUGE is only a sanity check.
+- BART can still hallucinate; the number check doesn't catch wrong names or claims.
+- Scraping fails on paywalled or JavaScript-heavy sites; then only the short NewsAPI
+  snippet is available.
+- NewsAPI's free plan: 100 requests/day, truncated content, and recent articles may
+  be delayed.
+- Filtering and sector tagging are keyword-based; a cleverly worded off-topic
+  article can slip through, and unusual phrasings of real news can be missed.
+- FinBERT gives **article-level** sentiment. An article saying "Apple fell while
+  Microsoft rose" gets one mixed score instead of one per company.
+- BART on CPU is slow (≈ 4-8 s per article).
+- Each article is summarised separately; there's no single combined summary
+  across all articles.
+
+**Future work (good answers to "how would you improve it?"):**
+
+1. **Fine-tune** BART (or PEGASUS/T5) on a financial summarisation dataset to make
+   it finance-aware, and show loss curves and before/after ROUGE.
+2. **Semantic deduplication** with sentence embeddings (e.g. MiniLM) and cosine
+   similarity, which catches rewritten versions of the same story.
+3. **Named Entity Recognition** to tag companies and tickers, then
+   **entity-level (aspect-based) sentiment**: tone per company, not per article.
+4. **ML-based relevance classifier** instead of keyword rules (e.g. zero-shot or a
+   small fine-tuned classifier).
+5. **Factual consistency models** (NLI- or QA-based) to check claims beyond numbers.
+6. **Multi-document summarisation**: one paragraph for the whole day.
+7. **Speed:** GPU, batched generation, DistilBART, ONNX/quantisation.
+8. **Human evaluation:** rate summaries for accuracy and usefulness; hand-label
+   sentiment for a sample to measure FinBERT's accuracy on this data.
+9. **Price overlay:** show tone next to the index move (as context, not prediction).
+
+---
+
+## 12. Running, testing and deploying
+
+```powershell
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+copy .env.example .env        # then put your NewsAPI key in .env
+```
+
+```powershell
+streamlit run app.py          # web app at http://localhost:8501
+python main.py --mock         # CLI with sample data
+python main.py --topic Nvidia # CLI, one company
+pip install -r requirements-dev.txt
+pytest                        # 16 tests
+python benchmark.py --n 50    # reference-based ROUGE
+```
+
+The first run downloads about 2 GB of model weights to the Hugging Face cache
+(`~/.cache/huggingface`); later runs load from disk.
+
+**Deploy to Streamlit Cloud:** push to GitHub; create an app pointing at `app.py`;
+add `NEWS_API_KEY` under Secrets; if memory runs out, set
+`SUMMARIZER_MODEL=sshleifer/distilbart-cnn-12-6`.
+
+---
+
+## 13. Question bank
+
+### Basics
+
+**Q: What does your project do?**
+It turns daily stock-market news into a briefing: abstractive summaries with BART,
+sentiment with FinBERT, an aggregated market mood with a sector breakdown, and
+quality checks on the summaries. It runs as a CLI, a scheduler and a Streamlit app.
+
+**Q: Is this a deep-learning project?**
+Yes. Its core is two transformer neural networks: BART (encoder-decoder, about 400M
+parameters) for generation and FinBERT (BERT encoder, about 110M) for
+classification. I use transfer learning: both are pre-trained and fine-tuned, and I
+run inference, controlling truncation, decoding and aggregation of their outputs.
+
+**Q: Why not train your own model?**
+Training a summariser from scratch needs hundreds of thousands of labelled pairs
+and a lot of GPU time, and would perform worse than models pre-trained on billions
+of words. Transfer learning is the standard approach. Fine-tuning on financial data
+is my next step.
+
+**Q: Does it predict stock prices or give advice?**
+No. It describes the tone of news coverage. The app shows a disclaimer.
+
+### Models
+
+**Q: Why BART for summarisation?**
+Summarisation is a sequence-to-sequence task, and BART is an encoder-decoder:
+a bidirectional encoder understands the article, an autoregressive decoder writes
+the summary, and cross-attention connects them. It was pre-trained as a denoising
+autoencoder (reconstructing corrupted text), which suits generation, and
+`bart-large-cnn` is fine-tuned on CNN/DailyMail news, the same domain.
+
+**Q: Why not T5 or PEGASUS?**
+Both are also good. PEGASUS was pre-trained specifically for summarisation (gap
+sentence generation). BART-large-CNN is a strong, widely used news summariser
+available ready to use. The model name is a config setting, so swapping in another
+seq2seq model is a one-line change, and comparing them with `benchmark.py` would be
+a good extension.
+
+**Q: Why FinBERT and not a general sentiment model?**
+Financial language differs: "cut costs" or "beat estimates" are positive, and most
+financial news is neutral. FinBERT is BERT further pre-trained on financial text and
+fine-tuned on the Financial PhraseBank with positive/negative/neutral labels.
+
+**Q: Explain self-attention.**
+Each token makes a query, key and value vector. The query is dot-producted with all
+keys, scaled by √d_k and softmaxed into weights, and the output is the weighted
+sum of the values: `softmax(QKᵀ/√d_k)V`. It lets every word draw information from
+every other word, in parallel. Multi-head attention runs several of these with
+different learned projections.
+
+**Q: Encoder vs. decoder?**
+An encoder sees the whole input in both directions and produces contextual vectors
+(BERT). A decoder generates left-to-right, seeing only previous tokens (GPT).
+Encoder-decoder models (BART) do both and connect them with cross-attention.
+
+**Q: What is beam search and why 4 beams?**
+At each step it keeps the 4 best partial sequences instead of only the best one
+(greedy), so it can recover from a locally good but globally poor choice. 4 is the
+setting BART-CNN was tuned with; more beams are slower with small gains.
+
+**Q: What do `length_penalty` and `no_repeat_ngram_size` do?**
+Beam scores are divided by `length^2.0`; since log-probabilities are negative, this
+favours longer outputs, countering beam search's bias toward short ones.
+`no_repeat_ngram_size=3` forbids repeating any 3-token sequence, preventing loops.
+
+**Q: What happens with articles longer than BART's limit?**
+The tokenizer truncates at 1024 tokens. Because news puts key facts first, the cut
+part is usually the least important. I also cap scraped text at 4000 characters,
+roughly that limit.
+
+**Q: What's a token? Why does it matter?**
+A subword unit. Models have fixed token limits (BART 1024, BERT 512) and generation
+lengths are in tokens. 1 token ≈ 0.75 words.
+
+**Q: What is softmax and why do you use probabilities, not labels?**
+Softmax turns raw logits into probabilities that sum to 1. Probabilities tell me how
+sure the model is, so I can weight confident articles more and compute a continuous
+net score, P(positive) − P(negative).
+
+**Q: Why score sentiment per sentence?**
+FinBERT was trained on single sentences, so that's where it's accurate; it also
+avoids the 512-token cut-off and captures mixed articles. I average the sentence
+probabilities, with the headline counted twice.
+
+**Q: What does `model.eval()` and `torch.no_grad()` do?**
+`eval()` turns off dropout so outputs are deterministic. `no_grad()` stops PyTorch
+from tracking operations for backpropagation, saving memory and time during inference.
+
+### Data and preprocessing
+
+**Q: Where does the data come from?**
+NewsAPI's `/everything` endpoint with a market-focused query (or a company query),
+newest first. Its content field is truncated, so I scrape each article URL with
+requests and BeautifulSoup, falling back to the title and description if scraping
+fails.
+
+**Q: How do you scrape the article text?**
+Remove script, style, nav, header, footer, aside and form tags; take the `<article>`
+or `<main>` element; keep paragraphs longer than 60 characters; cap at 4000
+characters; and treat anything under 150 characters as a failed scrape.
+
+**Q: Why parallel scraping? Why threads?**
+Downloads are I/O-bound; the GIL is released while waiting on the network, so threads
+give near-linear speed-up. Processes would add overhead without benefit.
+
+**Q: How do you filter irrelevant news?**
+A rule-based pipeline: strip boilerplate sentences; reject notices and opinion
+pieces; require ≥35 words and 2 sentences; reject crypto (1 match) or lifestyle
+(2 matches); require market relevance (keyword in headline, or 4+ distinct market
+keywords); remove near-duplicates. All matching is whole-word.
+
+**Q: Why rules instead of an ML classifier?**
+They're fast, transparent, need no labelled data, and every rejection has a
+readable reason (shown in the Filter log). The downside is brittleness, so an ML
+relevance classifier is listed as future work.
+
+**Q: How does deduplication work?**
+Each article's first 80 words become a set of 3-word shingles; if the Jaccard
+similarity (intersection over union) with any already-kept article is ≥ 0.5, it's
+a duplicate.
+
+**Q: Why 0.5? Why 3-word shingles?**
+Syndicated copies share most phrases (well above 0.5), while different stories on
+the same topic share single words but few 3-word sequences. 0.5 is a conventional
+midpoint; with labelled pairs it could be tuned.
+
+### Evaluation
+
+**Q: How did you evaluate the summaries?**
+Three ways. In the app, ROUGE-1/2/L against the source article as a sanity check,
+plus a number-faithfulness check and an abstractiveness measure. For standard
+evaluation, `benchmark.py` computes ROUGE against human-written references on
+CNN/DailyMail test articles and compares BART with the Lead-3 baseline.
+
+**Q: Isn't comparing a summary with its own article meaningless?**
+It isn't a quality score in the usual sense, and I label it that way. It tells you
+how much the summary draws from the article and how condensed it is. The true
+reference-based score comes from the benchmark.
+
+**Q: Explain ROUGE-1, ROUGE-2 and ROUGE-L.**
+Unigram overlap, bigram overlap, and longest-common-subsequence overlap between a
+candidate and reference, reported as precision, recall and F1.
+
+**Q: What are ROUGE's weaknesses?**
+It counts word overlap, so a correct paraphrase with different words scores low,
+and a fluent summary with a wrong number can score high. That's why I added the
+number-faithfulness check.
+
+**Q: What is Lead-3 and why compare with it?**
+The first three sentences of the article. News is written most-important-first, so
+it's a strong baseline. A neural summariser should beat it to justify its cost.
+
+**Q: What is hallucination and how do you handle it?**
+Content not supported by the source. I extract and normalise all numbers in each
+summary and flag any not found in the article. In both runs, 100% of summary numbers
+were supported.
+
+**Q: Your ROUGE was 0.79 on sample data and 0.41 on live data. Why?**
+Because it's measured against the source: the sample articles are about 50 words,
+so the summary covers most of them, while live articles are hundreds of words, so a
+3-sentence summary covers a smaller fraction. It reflects article length, not model
+quality.
+
+**Q: How abstractive is BART here?**
+About 4-5% novel bigrams: it mostly selects and trims sentences. That matches what's
+known about BART-CNN and helps factual accuracy.
+
+### Sentiment and insight
+
+**Q: How is the market mood calculated?**
+Each article gets a net score P(positive) − P(negative) from FinBERT. The mean score
+decides the mood (≥ 0.25 positive, ≥ 0.08 cautiously positive, and the mirror for
+negative), unless at least 30% of articles are positive *and* at least 30% negative,
+which is "mixed".
+
+**Q: Why not just count positive and negative labels?**
+A barely positive article would count the same as a strongly positive one, and the
+counts can't express how sure the model is. Averaging probabilities fixes both.
+
+**Q: How do you detect sectors?**
+Whole-word keyword lists for 7 sectors. A sector is only described as upbeat or weak
+if it has at least 2 articles and its mean score is at least ±0.2.
+
+**Q: How would you check whether FinBERT is accurate on your data?**
+Hand-label 100-200 articles or sentences and compute accuracy, per-class precision,
+recall, F1 and a confusion matrix.
+
+### Engineering
+
+**Q: How is the code structured?**
+One module per stage, plus `pipeline.py` that runs them in order and returns a report
+dict. The CLI, scheduler and Streamlit app all call that one function.
+
+**Q: How does caching work in the app?**
+Streamlit reruns the script on every interaction. `st.cache_resource` keeps the models
+loaded once per server; `st.cache_data(ttl=900)` reuses fetched news for 15 minutes
+to save API quota; `st.session_state` keeps the latest report across reruns.
+
+**Q: How do you keep the API key safe?**
+It's read from `.env` or Streamlit secrets, both git-ignored. An `.env.example`
+documents the format. Earlier the key was in the code; I removed it and the key
+should be rotated.
+
+**Q: How did you test it?**
+16 pytest tests covering filtering edge cases (including regression tests for real
+bugs), aggregation, evaluation and an end-to-end pipeline run with the models
+stubbed via monkeypatch. Plus full runs on real models with sample and live data.
+
+**Q: What's the slowest part and how would you speed it up?**
+BART generation on CPU, about 4-8 s per article. Options: a GPU, batched generation,
+DistilBART, fewer beams, or ONNX/quantisation.
+
+**Q: How does the scheduler work, and is it production-ready?**
+A loop that runs the pipeline and sleeps, catching errors so one bad run doesn't
+stop it. For production I'd use cron or Task Scheduler, which survive restarts.
+
+**Q: What happens with no API key or no internet?**
+It falls back to 10 built-in sample articles, so the whole pipeline still runs.
+
+**Q: What happens if a summary fails?**
+That article gets its first two sentences instead, marked "lead-2 fallback", so
+every list stays aligned.
+
+### Reflection
+
+**Q: What was the hardest part?**
+Data quality. The models worked out of the box, but live news brought celebrity,
+crypto and duplicate stories that distorted the sentiment. Getting the filter right,
+including fixing the substring bug, mattered more than any model setting.
+
+**Q: What would you do differently?**
+Start with evaluation: set up the reference benchmark and a small hand-labelled set
+early, so every change could be measured.
+
+**Q: What did you learn?**
+That a model is only one part of an ML system: data collection, filtering,
+evaluation design, failure handling and honest reporting of metrics decide whether
+the output is trustworthy.
+
+---
+
+## 14. Glossary
+
+| Term | Meaning |
+|---|---|
+| **Abstractive summarisation** | Writing new sentences to summarise |
+| **Attention** | Mechanism letting each token weigh information from other tokens |
+| **BART** | Encoder-decoder transformer pre-trained by denoising; used for summaries |
+| **Batch** | Several inputs processed in one forward pass |
+| **Beam search** | Decoding that keeps the k best partial outputs at each step |
+| **BERT** | Encoder-only transformer pre-trained with masked language modelling |
+| **BPE** | Byte-Pair Encoding, BART's subword tokenisation |
+| **[CLS]** | BERT's special first token; its output is used for classification |
+| **Compression** | Summary length ÷ source length |
+| **Confidence** | Probability of the predicted class |
+| **Contextual embedding** | A token vector that depends on the surrounding words |
+| **Cross-attention** | Decoder attending to the encoder's outputs |
+| **Cross-entropy** | Loss function used to train classifiers and language models |
+| **Deduplication** | Removing near-identical articles |
+| **Embedding** | Vector representation of a token |
+| **Encoder / decoder** | Reads input into vectors / generates output tokens |
+| **Extractive summarisation** | Copying the most important sentences |
+| **F1 / F-measure** | Harmonic mean of precision and recall |
+| **Fine-tuning** | Further training a pre-trained model on a specific task |
+| **FinBERT** | BERT adapted to financial text for 3-class sentiment |
+| **Financial PhraseBank** | Labelled financial sentences used to train FinBERT |
+| **GIL** | Python's Global Interpreter Lock; released during I/O, so threads help with downloads |
+| **Hallucination** | Generated content not supported by the source |
+| **Inference** | Using a trained model to make predictions |
+| **Jaccard similarity** | Intersection ÷ union of two sets |
+| **Lead-3** | Baseline summary: the first three sentences |
+| **Logits** | Raw model scores before softmax |
+| **LCS** | Longest common subsequence (used by ROUGE-L) |
+| **Multi-head attention** | Several attention operations in parallel |
+| **Net score** | P(positive) − P(negative), from −1 to +1 |
+| **Novel bigrams** | Share of summary word pairs not in the source |
+| **Number faithfulness** | Share of summary numbers found in the source |
+| **Pre-training** | Self-supervised training on a large general corpus |
+| **Precision / recall** | Correct share of output / covered share of reference |
+| **ROUGE** | Overlap-based summarisation metric (ROUGE-1, -2, -L) |
+| **Self-attention** | Attention where a sequence attends to itself |
+| **Seq2seq** | Model mapping an input sequence to an output sequence |
+| **Shingle** | A run of n consecutive words |
+| **Softmax** | Turns logits into probabilities that sum to 1 |
+| **Stemming** | Reducing words to a root form so variants match |
+| **Token / tokenisation** | Subword unit / splitting text into them |
+| **Transfer learning** | Reusing a model trained on one task for another |
+| **Transformer** | Neural architecture built on self-attention |
+| **Truncation** | Cutting input to the model's maximum length |
+| **WordPiece** | BERT's subword tokenisation |
