@@ -1,0 +1,5 @@
+pip install -r requirements.txt
+python main.py          # terminal pipeline (add --mock for sample data, --topic "Tesla" for one company)
+streamlit run app.py    # web UI
+pytest                  # tests (pip install -r requirements-dev.txt first)
+See README.md for everything else.

@@ -1,0 +1,80 @@
+# pipeline.py
+"""The one end-to-end pipeline, shared by the CLI (main.py), the scheduler and
+the Streamlit app, so the three can never drift apart.
+
+fetch -> filter -> BART summaries -> FinBERT sentiment -> insight -> evaluation
+"""
+import time
+from datetime import datetime
+
+import config
+from evaluation import evaluate_all
+from fetch_news import get_news_articles
+from insight import detect_sectors, generate_market_insight
+from preprocess import filter_articles
+from sentiment import analyze_all_sentiments
+from summarizer import summarize_articles
+
+
+def run_pipeline(num_articles: int = config.DEFAULT_NUM_ARTICLES, topic: str | None = None,
+                 use_mock: bool = False, articles: list | None = None, progress=None) -> dict:
+    """Run everything and return a report dict (see save_output.py for the on-disk form).
+
+    progress(stage: str, fraction: float) is called as work advances, if given.
+    Pass `articles` to skip fetching (used by the cached Streamlit fetch and by tests).
+    """
+    def step(stage, frac):
+        print(f"\n== {stage}")
+        if progress:
+            progress(stage, frac)
+
+    timings = {}
+    t0 = time.perf_counter()
+
+    if articles is None:
+        step("Fetching news", 0.02)
+        articles = get_news_articles(num_articles, topic=topic, use_mock=use_mock)
+    timings["fetch_s"] = time.perf_counter() - t0
+
+    step("Filtering articles", 0.15)
+    clean, stats = filter_articles(articles)
+    report = {
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        "topic": topic or "",
+        "data_source": "Sample data" if any(a.get("mock") for a in articles) else "NewsAPI",
+        "models": {"summarizer": config.SUMMARIZER_MODEL, "sentiment": config.SENTIMENT_MODEL},
+        "filter_stats": stats,
+        "articles": [],
+        "insight": generate_market_insight([], []),
+        "evaluation": None,
+        "timings": timings,
+    }
+    if not clean:
+        return report
+
+    t = time.perf_counter()
+    step(f"Summarising {len(clean)} articles with BART", 0.2)
+    texts = [a["text"] for a in clean]
+    summaries = summarize_articles(
+        texts, progress=(lambda i, n: progress(f"Summarising {i}/{n}", 0.2 + 0.6 * i / n)) if progress else None
+    )
+    timings["summarize_s"] = time.perf_counter() - t
+
+    t = time.perf_counter()
+    step("Scoring sentiment with FinBERT", 0.82)
+    sentiments = analyze_all_sentiments(clean)
+    timings["sentiment_s"] = time.perf_counter() - t
+
+    step("Evaluating summaries", 0.95)
+    ev = evaluate_all(texts, [s for s, _ in summaries])
+
+    for a, (summ, method), sent, m in zip(clean, summaries, sentiments, ev["per_article"]):
+        a.update(summary=summ, summary_method=method, sentiment=sent,
+                 sectors=detect_sectors(f"{a.get('title', '')} {a['text']}"), eval=m)
+
+    report["articles"] = clean
+    report["insight"] = generate_market_insight(clean, sentiments)
+    report["evaluation"] = {"avg": ev["avg"], "flagged": ev["flagged"]}
+    timings["total_s"] = time.perf_counter() - t0
+    step("Done", 1.0)
+    return report

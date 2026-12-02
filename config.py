@@ -1,0 +1,53 @@
+# config.py
+"""Central settings. Every value can be overridden with an environment variable
+(or a line in .env), so the deployed app can switch to a smaller model without
+code changes."""
+import os
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+# Models
+# For low-memory hosting (e.g. Streamlit Cloud free tier) set
+# SUMMARIZER_MODEL=sshleifer/distilbart-cnn-12-6
+SUMMARIZER_MODEL = os.getenv("SUMMARIZER_MODEL", "facebook/bart-large-cnn")
+SENTIMENT_MODEL = os.getenv("SENTIMENT_MODEL", "ProsusAI/finbert")
+
+# Fetching
+DEFAULT_NUM_ARTICLES = int(os.getenv("NUM_ARTICLES", "30"))
+SCRAPE_TIMEOUT_S = 6
+SCRAPE_WORKERS = 8
+
+# Text limits. BART reads at most 1024 tokens (about 700 words), so keeping
+# ~4000 characters gives it the whole usable window.
+MAX_ARTICLE_CHARS = 4000
+
+# Summary length in tokens (bart-large-cnn's own defaults are 56..142)
+SUMMARY_MAX_TOKENS = 142
+SUMMARY_MIN_TOKENS = 30
+NUM_BEAMS = 4
+
+# Sentiment: how many sentences of each article FinBERT reads
+SENTIMENT_MAX_SENTENCES = 10
+
+OUTPUT_DIR = os.getenv("OUTPUT_DIR", "outputs")
+
+
+def get_api_key():
+    """NewsAPI key from Streamlit secrets (when running under Streamlit) or env/.env."""
+    import sys
+
+    if "streamlit" in sys.modules:
+        try:
+            import streamlit as st
+
+            key = st.secrets.get("NEWS_API_KEY")
+            if key:
+                return key
+        except Exception:
+            pass
+    key = os.getenv("NEWS_API_KEY")
+    if key and key != "your_newsapi_key_here":
+        return key
+    return None
