@@ -1,21 +1,58 @@
 # fetch_news.py
-"""Fetch stock-market news from NewsAPI and scrape the full article bodies.
+"""Fetch stock-market news and scrape the full article bodies.
+
+Three live sources, tried in this order:
+  1. NewsAPI, only if a key is configured. Its free plan is for development only,
+     so don't configure a key on a public deployment.
+  2. RSS feeds published by business news sites. No key needed.
+  3. GDELT, a free worldwide news index, for company/sector searches the feeds
+     don't cover well. No key needed.
 
 Every article is a dict, so the headline, source and link travel with the text
 all the way to the report:
-    {"title", "source", "url", "published_at", "text", "scraped", "mock"}
+    {"title", "source", "url", "published_at", "text", "scraped", "mock", "via"}
 """
+import html
+import re
+import time
+import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from itertools import zip_longest
 
 import requests
 from bs4 import BeautifulSoup
 
 import config
+from preprocess import strip_boilerplate
 
 BASE_QUERY = (
     '("stock market" OR stocks OR shares OR earnings OR IPO OR NYSE OR NASDAQ OR '
     'Sensex OR Nifty OR "Federal Reserve" OR "S&P 500" OR "crude oil")'
 )
+
+RSS_FEEDS = [
+    ("CNBC", "https://www.cnbc.com/id/20910258/device/rss/rss.html"),
+    ("CNBC", "https://www.cnbc.com/id/10000664/device/rss/rss.html"),
+    ("The Economic Times", "https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms"),
+    ("Mint", "https://www.livemint.com/rss/markets"),
+    ("Mint", "https://www.livemint.com/rss/companies"),
+    ("BusinessLine", "https://www.thehindubusinessline.com/markets/feeder/default.rss"),
+    ("BBC News", "https://feeds.bbci.co.uk/news/business/rss.xml"),
+]
+# Searched as well when the user asks for one company or sector.
+TOPIC_FEEDS = [
+    ("The Economic Times", "https://economictimes.indiatimes.com/markets/stocks/rssfeeds/2146842.cms"),
+    ("The Economic Times", "https://economictimes.indiatimes.com/news/company/rssfeeds/2143429.cms"),
+    ("BusinessLine", "https://www.thehindubusinessline.com/companies/feeder/default.rss"),
+    ("BusinessLine", "https://www.thehindubusinessline.com/markets/stock-markets/feeder/default.rss"),
+    ("CNBC", "https://www.cnbc.com/id/19854910/device/rss/rss.html"),   # technology
+    ("CNBC", "https://www.cnbc.com/id/10001147/device/rss/rss.html"),   # business
+    ("CNBC", "https://www.cnbc.com/id/15839069/device/rss/rss.html"),   # investing
+]
+GDELT_URL = "https://api.gdeltproject.org/api/v2/doc/doc"
+_HEADERS = {"User-Agent": "Mozilla/5.0"}
 
 _MOCK = [
     ("Tesla shares jump after record deliveries",
@@ -62,7 +99,7 @@ _MOCK = [
 
 MOCK_ARTICLES = [
     {"title": t, "source": "Sample data", "url": "", "published_at": "",
-     "text": body, "scraped": False, "mock": True}
+     "text": body, "scraped": False, "mock": True, "via": "Sample data"}
     for t, body in _MOCK
 ]
 
@@ -73,7 +110,7 @@ def fetch_full_article(url: str) -> str:
         return ""
     try:
         response = requests.get(
-            url, headers={"User-Agent": "Mozilla/5.0"}, timeout=config.SCRAPE_TIMEOUT_S
+            url, headers=_HEADERS, timeout=config.SCRAPE_TIMEOUT_S
         )
         if response.status_code != 200:
             return ""
@@ -94,7 +131,7 @@ def fetch_full_article(url: str) -> str:
 def build_query(topic: str | None = None) -> str:
     """Market-wide query, or a company/sector query that still stays on market news."""
     if topic and topic.strip():
-        return f'"{topic.strip()}" AND (stock OR shares OR earnings OR market OR revenue)'
+        return f'"{_clean_topic(topic)}" AND (stock OR shares OR earnings OR market OR revenue)'
     return BASE_QUERY
 
 
@@ -117,43 +154,165 @@ def fetch_real_news(api_key: str, num_articles: int = 30, topic: str | None = No
         print(f"API fetch failed: {e}")
         return []
 
-    items = data.get("articles", [])
+    items = [{"title": it.get("title") or "",
+              "source": (it.get("source") or {}).get("name", ""),
+              "url": it.get("url", ""),
+              "published_at": it.get("publishedAt", ""),
+              "blurb": f"{it.get('description') or ''} {it.get('content') or ''}"}
+             for it in data.get("articles", [])]
     print(f"NewsAPI returned {len(items)} articles; scraping full text...")
+    return scrape_items(items, "NewsAPI")
 
+
+def scrape_items(items: list, via: str) -> list:
+    """Download each item's page in parallel. Falls back to headline + blurb."""
     # Scraping one URL at a time took up to 30 x 6 s; threads bring it to a few seconds.
     with ThreadPoolExecutor(max_workers=config.SCRAPE_WORKERS) as pool:
         bodies = list(pool.map(fetch_full_article, [it.get("url", "") for it in items]))
 
     articles = []
     for item, body in zip(items, bodies):
-        title = item.get("title") or ""
+        title = item["title"]
         if title == "[Removed]":
             continue
-        fallback = f"{title}. {item.get('description') or ''} {item.get('content') or ''}".strip()
-        text = body or fallback
+        # Some pages hold only "subscribe" text; then the feed's own summary is better.
+        blurb = f"{title}. {item['blurb']}".strip()
+        body = body if len(strip_boilerplate(body).split()) >= 60 else ""
+        text = body or blurb
         if len(text) > 100:
             articles.append({
                 "title": title,
-                "source": (item.get("source") or {}).get("name", ""),
-                "url": item.get("url", ""),
-                "published_at": item.get("publishedAt", ""),
+                "source": item["source"],
+                "url": item["url"],
+                "published_at": item["published_at"],
                 "text": text,
                 "scraped": bool(body),
                 "mock": False,
+                "via": via,
             })
     scraped = sum(a["scraped"] for a in articles)
     print(f"Fetched {len(articles)} articles ({scraped} with full text scraped).")
     return articles
 
 
+def _clean_topic(topic: str | None) -> str:
+    """Letters, digits and simple punctuation only, so a visitor's input can't
+    break out of the quotes in a search query."""
+    return re.sub(r"\s+", " ", re.sub(r"[^\w\s&.\-]", " ", topic or "")).strip()[:60]
+
+
+def _mentions(topic: str, text: str) -> bool:
+    """Whole-word match, any case. If the topic was typed with a capital, the text
+    must have one too, so "Reliance" doesn't match "reliance on imports"."""
+    hits = re.findall(rf"(?<!\w){re.escape(topic)}(?!\w)", text, re.IGNORECASE)
+    return any(h[0].isupper() or not topic[0].isupper() for h in hits)
+
+
+def _plain(markup: str) -> str:
+    """Feed text without HTML tags or entities."""
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html.unescape(markup or ""))).strip()
+
+
+def parse_feed(xml: bytes, source: str, now: datetime | None = None) -> list:
+    """RSS XML -> items, newest first, dropping old and undated ones."""
+    oldest = (now or datetime.now(timezone.utc)) - timedelta(days=config.MAX_AGE_DAYS)
+    items = []
+    for node in ET.fromstring(xml).iter("item"):
+        title, url = _plain(node.findtext("title")), (node.findtext("link") or "").strip()
+        try:
+            when = parsedate_to_datetime(node.findtext("pubDate") or "")
+            when = when.replace(tzinfo=timezone.utc) if when.tzinfo is None else when.astimezone(timezone.utc)
+        except (TypeError, ValueError):
+            continue
+        if title and url.startswith(("http://", "https://")) and when >= oldest:
+            items.append({"title": title, "source": source, "url": url,
+                          "published_at": when.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                          "blurb": _plain(node.findtext("description"))})
+    return sorted(items, key=lambda i: i["published_at"], reverse=True)
+
+
+def _download_feed(feed: tuple) -> list:
+    source, url = feed
+    try:
+        response = requests.get(url, headers=_HEADERS, timeout=10)
+        response.raise_for_status()
+        return parse_feed(response.content, source)
+    except Exception as e:  # one broken feed must not stop the others
+        print(f"  Feed failed ({source}): {type(e).__name__}")
+        return []
+
+
+def fetch_rss_items(topic: str = "") -> list:
+    """Items from every feed, taking one from each in turn so no site dominates."""
+    sources = RSS_FEEDS + (TOPIC_FEEDS if topic else [])
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        feeds = list(pool.map(_download_feed, sources))
+    seen, items = set(), []
+    for row in zip_longest(*feeds):
+        for item in row:
+            if item is None or item["url"] in seen:
+                continue
+            seen.add(item["url"])
+            if not topic or _mentions(topic, f"{item['title']} {item['blurb']}"):
+                items.append(item)
+    return items
+
+
+def fetch_gdelt_items(topic: str, limit: int) -> list:
+    """Search GDELT for recent English stories about a company or sector."""
+    params = {"query": f'"{topic}" (stock OR shares OR earnings OR revenue) sourcelang:english',
+              "mode": "ArtList", "format": "json", "maxrecords": min(max(limit, 10), 100),
+              "timespan": "3d", "sort": "hybridrel"}
+    for wait in (8, 12, None):
+        try:
+            response = requests.get(GDELT_URL, params=params, headers=_HEADERS, timeout=25)
+            if response.status_code == 429:
+                if wait is None:
+                    print("GDELT is busy.")
+                    return []
+                time.sleep(wait)  # it allows one request every 5 seconds per address
+                continue
+            found = response.json().get("articles", [])
+        except Exception as e:  # it answers in plain text when it rejects a query
+            print(f"GDELT search failed: {type(e).__name__}")
+            return []
+        items = []
+        for a in found:
+            title = re.sub(r"\s+([.,;:!?%)])", r"\1", _plain(a.get("title")))  # "U . S ." -> "U. S."
+            seen = a.get("seendate", "")  # 20261224T164500Z
+            items.append({"title": title, "source": a.get("domain", ""), "url": a.get("url", ""), "blurb": "",
+                          "published_at": f"{seen[:4]}-{seen[4:6]}-{seen[6:8]}T{seen[9:11]}:{seen[11:13]}:00Z"
+                          if len(seen) >= 13 else ""})
+        return items
+    return []
+
+
+def fetch_free_news(num_articles: int, topic: str | None = None) -> list:
+    """Live news without an API key: RSS feeds, plus GDELT for a topic."""
+    topic = _clean_topic(topic)
+    articles = scrape_items(fetch_rss_items(topic)[:num_articles], "RSS feeds")
+    if topic and len(articles) < num_articles:
+        have = {a["url"] for a in articles}
+        extra = [i for i in fetch_gdelt_items(topic, num_articles) if i["url"] not in have]
+        articles += scrape_items(extra[:num_articles - len(articles)], "GDELT")
+    if topic:  # a search hit can be about something else entirely
+        articles = [a for a in articles if _mentions(topic, f"{a['title']} {a['text'][:1500]}")]
+    return articles
+
+
 def get_news_articles(num_articles: int = config.DEFAULT_NUM_ARTICLES,
                       topic: str | None = None, use_mock: bool = False) -> list:
-    """Real news when a NewsAPI key is configured, otherwise the built-in sample articles."""
-    api_key = None if use_mock else config.get_api_key()
-    if api_key:
-        articles = fetch_real_news(api_key, num_articles, topic)
-        if articles:
+    """Live news, or the built-in samples when asked for or when every source is down.
+
+    A topic search with no results returns [] instead of samples: showing Tesla
+    to someone who asked for Reliance would be misleading."""
+    if not use_mock:
+        api_key = config.get_api_key()
+        articles = fetch_real_news(api_key, num_articles, topic) if api_key else []
+        if not articles:
+            articles = fetch_free_news(num_articles, topic)
+        if articles or _clean_topic(topic):
             return articles
-        print("No articles from NewsAPI.")
+        print("No live source answered.")
     print("Using sample (mock) articles.")
     return [dict(a) for a in MOCK_ARTICLES]

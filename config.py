@@ -9,13 +9,22 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # Models
-# For low-memory hosting (e.g. Streamlit Cloud free tier) set
-# SUMMARIZER_MODEL=sshleifer/distilbart-cnn-12-6
 SUMMARIZER_MODEL = os.getenv("SUMMARIZER_MODEL", "facebook/bart-large-cnn")
 SENTIMENT_MODEL = os.getenv("SENTIMENT_MODEL", "ProsusAI/finbert")
 
+# How BART runs. "ctranslate2" is an 8-bit copy of the same model: about 0.7 GB
+# of memory instead of 2.3 GB, so it fits a free host. "torch" is the original
+# full-precision model.
+SUMMARIZER_BACKEND = os.getenv("SUMMARIZER_BACKEND", "ctranslate2")
+CONVERTED_MODEL_DIR = os.getenv(
+    "CONVERTED_MODEL_DIR", os.path.join(os.path.expanduser("~"), ".cache", "stock_summarizer"))
+CPU_THREADS = int(os.getenv("CPU_THREADS", str(min(4, os.cpu_count() or 1))))
+
 # Fetching
 DEFAULT_NUM_ARTICLES = int(os.getenv("NUM_ARTICLES", "30"))
+# Stories summarised per report. BART is the slow step, so this sets the run time.
+MAX_STORIES = int(os.getenv("MAX_STORIES", "12"))
+MAX_AGE_DAYS = 4  # RSS stories older than this are ignored (covers long weekends)
 SCRAPE_TIMEOUT_S = 6
 SCRAPE_WORKERS = 8
 

@@ -46,7 +46,8 @@ and quality checks on the summaries.
 
 **How it works, in one line per step:**
 
-1. **Fetch** about 30 recent market articles from NewsAPI and download each full page.
+1. **Fetch** about 30 recent market articles from news sites' RSS feeds (or NewsAPI) and
+   download each full page.
 2. **Filter** out junk: page boilerplate, notices, crypto, celebrity news, duplicates.
 3. **Summarise** each article with **BART**, a transformer that writes new sentences.
 4. **Score sentiment** of each article with **FinBERT**, a BERT model trained on financial text.
@@ -54,20 +55,20 @@ and quality checks on the summaries.
 6. **Evaluate** each summary (ROUGE overlap, whether its numbers are real, how much it rewrites).
 7. **Save** the report (Markdown and JSON) and show it in a **Streamlit** web app or the terminal.
 
-**Tech stack:** Python, PyTorch, Hugging Face Transformers (BART, FinBERT),
+**Tech stack:** Python, PyTorch, Hugging Face Transformers (BART, FinBERT), CTranslate2,
 BeautifulSoup (scraping), rouge-score (evaluation), Streamlit (web app), pytest (tests).
 
 **The 30-second pitch you can say out loud:**
 
 > "I built a pipeline that turns the day's financial news into a briefing. It pulls
-> articles from NewsAPI, scrapes the full text in parallel, filters out off-topic
+> articles from news feeds, scrapes the full text in parallel, filters out off-topic
 > and duplicate stories with rule-based checks, then uses two transformer models:
 > BART writes an abstractive summary of each article, and FinBERT scores the
 > sentiment sentence by sentence. I aggregate FinBERT's probabilities into a
 > confidence-weighted market tone and a sector breakdown. Because live news has no
 > reference summaries, I evaluate with ROUGE against the source plus a check that
 > flags any number in a summary that isn't in the article, and I have a separate
-> benchmark against human-written summaries, where BART scored ROUGE-1 0.445 versus
+> benchmark against human-written summaries, where BART scored ROUGE-1 0.442 versus
 > 0.405 for a first-three-sentences baseline on 63 articles. It runs as a CLI, a
 > scheduler, and a cached Streamlit app."
 
@@ -320,9 +321,11 @@ generate fluent output, which is exactly what summarisation needs.
 set in the BART paper. (Those are *their* numbers on *their* dataset, not this
 project's; see section 10.)
 
-**The model file is about 1.6 GB.** For low-memory hosting, the project can switch
-to `sshleifer/distilbart-cnn-12-6`, a smaller "distilled" version with 6 decoder
-layers, by setting the `SUMMARIZER_MODEL` environment variable.
+**The model file is about 1.6 GB**, because each of the 400 million weights is a 32-bit
+number (4 bytes). Free hosts give an app about 2.7 GB for everything, so the project
+**quantises** BART: it stores each weight as an 8-bit integer (1 byte) plus a scale to
+convert it back. Running it takes about 0.7 GB instead of 2.3 GB, and the benchmark
+scores stay the same within noise (section 10). See `convert_model.py` in section 5.
 
 ### 3.10 BERT and FinBERT
 
@@ -393,7 +396,8 @@ intended.
 
 ```
                     ┌──────────────────────────────┐
-                    │  NewsAPI  /v2/everything      │  market query or "<company> AND (stock OR ...)"
+                    │ RSS feeds → GDELT (topics)    │  no key needed
+                    │ or NewsAPI if a key is set    │  "<company> AND (stock OR ...)"
                     └──────────────┬───────────────┘
                                    │ up to 30 article records (title, url, source, snippet)
                                    ▼
@@ -456,7 +460,11 @@ Every tunable value lives here, and most can be overridden by environment variab
 
 | Setting | Default | Why |
 |---|---|---|
-| `SUMMARIZER_MODEL` | `facebook/bart-large-cnn` | Override for smaller hosting |
+| `SUMMARIZER_MODEL` | `facebook/bart-large-cnn` | Any BART-style checkpoint |
+| `SUMMARIZER_BACKEND` | `ctranslate2` | 8-bit BART; `torch` runs the full-precision one |
+| `CPU_THREADS` | up to 4 | Processor threads BART may use |
+| `MAX_STORIES` | 12 | Stories summarised per report; sets the run time |
+| `MAX_AGE_DAYS` | 4 | Ignore RSS stories older than this |
 | `SENTIMENT_MODEL` | `ProsusAI/finbert` | |
 | `DEFAULT_NUM_ARTICLES` | 30 | Fetch more than needed, since filtering removes many |
 | `SCRAPE_TIMEOUT_S` | 6 | Don't wait forever for a slow site |
@@ -474,6 +482,27 @@ ignores the placeholder value `your_newsapi_key_here`. **The key is never writte
 in the code.** (It used to be; see section 9.)
 
 ### `fetch_news.py`: getting the news
+
+**Three live sources, tried in order** by `get_news_articles`:
+
+1. **NewsAPI**, only if a key is configured. Its free plan allows development only, not a
+   deployed app, so the public version must run without a key.
+2. **RSS feeds** (`RSS_FEEDS`: CNBC, The Economic Times, Mint, BusinessLine, BBC). RSS is
+   an XML list of a site's newest stories, published for programs to read. No key, quick,
+   and already about business, so fewer junk stories get in than with a keyword search.
+3. **GDELT**, a free index of world news, used to top up company searches.
+
+**`parse_feed`** reads the XML, cleans the text, converts dates to UTC and drops stories
+older than 4 days. **`fetch_rss_items`** takes one story from each feed in turn, so no
+site dominates, and removes repeats. For a topic it also reads `TOPIC_FEEDS` and keeps
+stories that mention the topic. `_mentions` matches whole words, and a topic typed with a
+capital must appear with one, so "Reliance" doesn't match "reliance on imports".
+
+**`fetch_gdelt_items`** allows for GDELT's limit of one request every 5 seconds: when it
+answers "429 Too Many Requests", the code waits 8 seconds, then 12, then gives up.
+
+**`_clean_topic`** removes quotes and symbols from what a visitor types, so the text can't
+change the meaning of the search query.
 
 **`BASE_QUERY`** is a NewsAPI search string:
 `("stock market" OR stocks OR shares OR earnings OR IPO OR NYSE OR NASDAQ OR Sensex OR Nifty OR "Federal Reserve" OR "S&P 500" OR "crude oil")`.
@@ -494,7 +523,10 @@ Reliance sports sponsorship.
 4. For each item: skips `"[Removed]"` placeholders; uses the scraped body if
    there is one, otherwise falls back to `title + description + content` from
    NewsAPI; keeps it if longer than 100 characters.
-5. Returns dicts with `title, source, url, published_at, text, scraped, mock`.
+5. Returns dicts with `title, source, url, published_at, text, scraped, mock, via`.
+
+Steps 3 to 5 are in **`scrape_items`**, which every source shares. If a page turns out to
+hold only "subscribe" text, the feed's own summary is used instead.
 
 Why scrape at all? NewsAPI's free plan cuts `content` to about 200 characters and
 adds `[+1234 chars]`. That's not enough to summarise.
@@ -517,12 +549,14 @@ adds `[+1234 chars]`. That's not enough to summarise.
 8. Any exception → `""` (never crash the whole run because one site failed).
 
 **`MOCK_ARTICLES`**: 10 realistic sample articles (Tesla, Fed, Nvidia, HDFC, oil,
-Sensex, Apple, SEBI IPO, gold, Asian markets) with titles. Used when there's no
-API key or when you pass `--mock`. Lets you demo without internet or quota.
+Sensex, Apple, SEBI IPO, gold, Asian markets) with titles. Used when you pass
+`--mock` or when no live source answers. Lets you demo without internet.
 
-**`get_news_articles(num_articles, topic, use_mock)`**: the entry point. Uses real
-news if a key exists and `use_mock` is false; falls back to the samples if NewsAPI
-returns nothing. Returns copies of the samples (`dict(a)`) so the pipeline can add
+**`get_news_articles(num_articles, topic, use_mock)`**: the entry point. Tries the
+live sources above. If a **market-wide** request finds nothing it falls back to the
+samples (the app says so). If a **company** search finds nothing it returns an empty list:
+showing Tesla to someone who asked for Reliance would mislead them. Returns copies of the
+samples (`dict(a)`) so the pipeline can add
 fields without changing the originals.
 
 ### `preprocess.py`: cleaning and filtering
@@ -654,6 +688,19 @@ the list.
 
 `Auto*` classes read the model's config and pick the right architecture, so
 switching to DistilBART needs no code change.
+
+**Two backends run the same BART model.** `TorchBart` is the original through Hugging Face
+`generate`. `CTranslate2Bart` (the default) runs the 8-bit copy in CTranslate2, an engine
+written in C++ for running transformers on ordinary processors. Both have one method,
+`generate(text)`, so the rest of the code doesn't care which is used. One detail matters:
+BART was trained to start every summary with the token `<s>`, so CTranslate2 is told to
+start with it (`target_prefix`). Without it, a test summary came out as "drinking poison
+of poison".
+
+**`convert_model.py`** makes the 8-bit copy once, the first time the app starts. It runs
+as a **separate process** because converting needs the full model in memory for a moment,
+and ending the process gives all of that memory back. It writes to a temporary folder and
+renames it at the end, so a crash can't leave a half-finished model.
 
 **`summarize_article(text)`** returns `(summary, method)`:
 
@@ -801,11 +848,10 @@ Explained in depth in section 7. The functions:
 
 ### `pipeline.py`: the one end-to-end run
 
-**`run_pipeline(num_articles, topic, use_mock, articles, progress)`**:
+**`run_pipeline(num_articles, topic, use_mock, articles, progress, max_stories)`**:
 
-1. **Fetch** (skipped if `articles` is passed in, which the app does because it
-   caches the fetch, and the tests do with sample data).
-2. **Filter** → `clean, stats`. Build the `report` skeleton. If nothing is left,
+1. **Fetch** (skipped if `articles` is passed in, which the tests do with sample data).
+2. **Filter** → `clean, stats`, then keep the first `max_stories`. Build the `report` skeleton. If nothing is left,
    return early with an empty report.
 3. **Summarise** each clean article (progress fraction goes from 0.2 to 0.8).
 4. **Sentiment** for all clean articles.
@@ -825,10 +871,10 @@ The **report dict**:
 {
   "generated_at": "2026-12-03T02:20:16",
   "topic": "",                      # or e.g. "Nvidia"
-  "data_source": "NewsAPI",         # or "Sample data"
+  "data_source": "RSS feeds",       # or "RSS feeds + GDELT", "NewsAPI", "Sample data"
   "models": {"summarizer": "...", "sentiment": "..."},
   "filter_stats": {...},
-  "articles": [ {title, source, url, published_at, text, scraped, mock,
+  "articles": [ {title, source, url, published_at, text, scraped, mock, via,
                  summary, summary_method, sentiment, sectors, eval}, ... ],
   "insight": {...},
   "evaluation": {"avg": {...}, "flagged": 0},
@@ -897,31 +943,41 @@ somewhere that survives reruns.
 - `@st.cache_resource` on `load_models()`: for objects that should exist **once per
   server process** and be shared (models, database connections). BART and FinBERT
   load once, not on every click.
-- `@st.cache_data(ttl=900)` on `cached_fetch(num, topic, use_mock)`: for **data**,
-  keyed by the function's arguments, expiring after 900 s (15 minutes). Clicking
-  "Generate" again with the same settings within 15 minutes reuses the articles, which
-  saves NewsAPI quota (100 requests/day on the free plan).
+- **`ReportStore`** (in `web_helpers.py`, also held in `cache_resource`): finished reports,
+  keyed by the settings and shared by all visitors for 15 minutes, so repeating a request
+  is instant. It also holds a **lock**: only one report is built at a time, because two
+  BART runs at once would overload a small host. Other visitors see "Waiting for another
+  report to finish".
 
 **`st.session_state`** keeps the last report across reruns. Without it, changing the
 sentiment filter (which triggers a rerun) would make the report vanish.
 
 **Layout:**
 
-- **Sidebar:** topic box, "Articles to fetch" slider (10-100), "Use sample articles"
-  toggle (forced on if no API key), Generate button, model names.
+- **Sidebar:** topic box, "Articles to fetch" slider (10-60), "Stories to summarise" slider
+  (3-20), "Use sample articles" toggle, Generate button, model names, news credits.
 - **Progress bar** driven by the pipeline's `progress` callback.
 - **Briefing tab:** metrics (mood, net tone, counts), the insight sentence and
   disclaimer, a tone-by-sector table, a filter to show only positive/negative/neutral
   stories, and one card per story, sorted by how strong its sentiment is. Each card
   has a clickable headline, a coloured sentiment badge with confidence, source, date,
   sectors, the summary, a warning if the summary has a number not in the source, and
-  the original text in an expander. Download buttons for `.md` and `.json`.
+  the first 60 words of the original in an expander. Download buttons for `.md` and `.json`.
 - **Summary quality tab:** average ROUGE-1/2/L, number faithfulness, abstractiveness,
   compression, a per-article table, and run times. It states clearly that ROUGE here
   is "against the source".
 - **Filter log tab:** bar chart of why articles were dropped.
 - **History tab:** table of past runs and a line chart of net tone over time (live
   runs only, so sample-data runs don't pollute the trend).
+
+**Made safe for public visitors** (`web_helpers.py`):
+
+- `md_safe` escapes Markdown symbols in text from the web. Without it, "$116 ... $250" is
+  drawn as a maths formula, and a headline could plant its own link.
+- `safe_url` allows only `http` and `https` links.
+- `public_report` and `excerpt` show a short extract and a link instead of republishing
+  whole articles, which belong to their publishers.
+- If a report fails, visitors see a short message and the details go to the server log.
 
 ### `benchmark.py`: reference-based evaluation
 
@@ -934,16 +990,17 @@ script can:
    first 3000 characters.
 3. For each article, makes a BART summary and a **Lead-3** baseline.
 4. Computes ROUGE of each against the **human-written highlights** (the reference).
-5. Prints and saves the averages to `outputs/benchmark.json`.
+5. Works out BART's average lead over Lead-3 with a 95% range (`bootstrap_range`).
+6. Prints everything and saves it to `outputs/benchmark.json`.
 
 If BART scores above Lead-3, the neural model adds value over the trivial baseline.
 It does: see section 10 for the scores. Run it with `pip install datasets` then
-`python benchmark.py --n 63`. Only 63 test articles pass the keyword rule, so a larger
-`--n` adds nothing, and a smaller one gives slightly different scores.
+`python benchmark.py`. Only 63 test articles pass the keyword rule, so a larger `--n` adds
+nothing, and a smaller one gives different scores.
 
 ### `tests/`: automated tests (pytest)
 
-16 tests, about 1 second, no model downloads needed:
+37 tests, a few seconds, no model downloads or internet needed:
 
 - `test_preprocess.py`: whole-word matching (the "whether"/"transport" cases), crypto
   still blocked, the 2-keyword rule, live false positives (bail story, book list)
@@ -955,6 +1012,12 @@ It does: see section 10 for the scores. Run it with `pip install datasets` then
 - `test_pipeline.py`: the whole pipeline end-to-end with **stubbed models**
   (`monkeypatch` replaces BART and FinBERT with fake functions), checking that every
   article gets a title, summary and sentiment and that the report renders.
+- `test_fetch.py`: RSS parsing, mixing and de-duplicating feeds, company-name matching,
+  GDELT's wait-and-retry, and which source or fallback is used when.
+- `test_app.py`: runs the real Streamlit page without a browser: sample report, live news
+  down, unknown company, and a crash showing a friendly message.
+- `test_web_helpers.py`: escaping, link checks, excerpts, and the report cache expiring.
+- `test_benchmark.py`: the bootstrap range (clear lead, no lead, repeatable) and win counts.
 
 `conftest.py` adds the project folder to Python's import path so tests can
 `import preprocess` etc.
@@ -967,11 +1030,11 @@ checked with full runs (section 10).
 
 | File | Purpose |
 |---|---|
-| `requirements.txt` | Runtime packages, with minimum versions |
+| `requirements.txt` | Runtime packages. Links Linux hosts to the small CPU-only PyTorch, not the multi-GB GPU one |
 | `requirements-dev.txt` | Adds `pytest` and `datasets` (for tests and benchmark) |
-| `.env.example` | Template for `.env` (API key, optional model override) |
+| `.env.example` | Template for `.env` (optional NewsAPI key and settings) |
 | `.gitignore` | Keeps `.env`, `secrets.toml`, `outputs/`, `.venv/`, caches out of git |
-| `.streamlit/secrets.toml` | API key for Streamlit (git-ignored) |
+| `.streamlit/secrets.toml` | Optional NewsAPI key for local Streamlit runs (git-ignored) |
 | `README.md` | Setup, usage, deployment |
 | `howto.txt` | The shortest version of the README |
 
@@ -1088,7 +1151,7 @@ are just a smaller fraction of longer articles.
 **How to say this in an interview:** "Live news has no reference summaries, so the
 app reports ROUGE against the source as a sanity check and labels it that way. For
 the real, reference-based score, I wrote `benchmark.py`, which evaluates on the
-CNN/DailyMail test set against human highlights. BART scored 0.445 / 0.240 / 0.329
+CNN/DailyMail test set against human highlights. BART scored 0.442 / 0.237 / 0.330
 on ROUGE-1/2/L, against 0.405 / 0.201 / 0.269 for the Lead-3 baseline." This shows you
 understand the metric, which is a strong signal.
 
@@ -1260,22 +1323,26 @@ summary with a **human-written** one. Don't quote the BART paper's numbers as yo
 
 | Metric (mean F1) | BART | Lead-3 | Difference | 95% CI of the difference | BART better on |
 |---|---|---|---|---|---|
-| ROUGE-1 | **0.445** | 0.405 | +0.041 | +0.016 to +0.065 | 41 of 63 |
-| ROUGE-2 | **0.240** | 0.201 | +0.040 | +0.014 to +0.067 | 37 of 63 |
-| ROUGE-L | **0.329** | 0.269 | +0.060 | +0.034 to +0.087 | 44 of 63 |
+| ROUGE-1 | **0.442** | 0.405 | +0.037 | +0.011 to +0.064 | 39 of 63 |
+| ROUGE-2 | **0.237** | 0.201 | +0.037 | +0.009 to +0.066 | 36 of 63 |
+| ROUGE-L | **0.330** | 0.269 | +0.061 | +0.033 to +0.090 | 45 of 63 |
 
 (Differences are calculated before rounding.)
+
+- **8-bit vs original:** the table is for the 8-bit BART the app uses. Full-precision BART
+  scored 0.445 / 0.240 / 0.329 on the same articles. The 95% range of the difference
+  between the two includes zero on all three metrics, so there's no measurable loss.
 
 - **What the interval means:** I resampled the 63 articles with replacement many times
   and recomputed the BART-minus-Lead-3 difference each time (a *paired bootstrap*).
   The middle 95% of those differences stays above zero for all three metrics, so the
-  lead is unlikely to be luck in which articles were picked. This was a separate
-  calculation; `benchmark.py` saves only the mean scores.
+  lead is unlikely to be luck in which articles were picked. `benchmark.py` does this in
+  `bootstrap_range`.
 - **Length:** BART averaged 61 words, Lead-3 78, and the human summaries 54. Being
   closer to the human length probably helps BART's F1 a little.
 - **Number faithfulness:** 100% across the 54 summaries that contained numbers.
 - **Finance-only check:** 32 of the 63 also pass the app's own filter. On those, BART
-  scored 0.480 / 0.281 / 0.368 and Lead-3 0.418 / 0.216 / 0.282. Quote the 63-article
+  scored 0.473 / 0.278 / 0.378 and Lead-3 0.418 / 0.216 / 0.282. Quote the 63-article
   result as the main one, since that is the full benchmark.
 
 Caveats to say out loud:
@@ -1286,7 +1353,7 @@ Caveats to say out loud:
   articles were held out, but they're the same kind of article, so this doesn't show
   how well BART does on live NewsAPI stories.
 - ROUGE-L here is the plain version (`rougeL`). Summarisation papers usually report a
-  version that works sentence by sentence (`rougeLsum`), so don't compare 0.329
+  version that works sentence by sentence (`rougeLsum`), so don't compare 0.330
   directly with the paper's 40.9.
 
 ---
@@ -1298,10 +1365,11 @@ Caveats to say out loud:
 - No reference summaries for live news, so the app's ROUGE is only a sanity check. The
   reference-based benchmark uses 63 CNN/DailyMail articles, not live news.
 - BART can still hallucinate; the number check doesn't catch wrong names or claims.
-- Scraping fails on paywalled or JavaScript-heavy sites; then only the short NewsAPI
-  snippet is available.
-- NewsAPI's free plan: 100 requests/day, truncated content, and recent articles may
-  be delayed.
+- Scraping fails on paywalled or JavaScript-heavy sites; then only the short feed
+  summary is available.
+- Company searches cover only the last few days, and a quiet company may have no results.
+- NewsAPI's free plan: development use only, 100 requests/day, truncated content, and
+  articles arrive 24 hours late.
 - Filtering and sector tagging are keyword-based; a cleverly worded off-topic
   article can slip through, and unusual phrasings of real news can be missed.
 - FinBERT gives **article-level** sentiment. An article saying "Apple fell while
@@ -1322,7 +1390,7 @@ Caveats to say out loud:
    small fine-tuned classifier).
 5. **Factual consistency models** (NLI- or QA-based) to check claims beyond numbers.
 6. **Multi-document summarisation**: one paragraph for the whole day.
-7. **Speed:** GPU, batched generation, DistilBART, ONNX/quantisation.
+7. **Speed:** GPU, batched generation, DistilBART, fewer beams.
 8. **Human evaluation:** rate summaries for accuracy and usefulness; hand-label
    sentiment for a sample to measure FinBERT's accuracy on this data.
 9. **Price overlay:** show tone next to the index move (as context, not prediction).
@@ -1335,24 +1403,45 @@ Caveats to say out loud:
 python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
-copy .env.example .env        # then put your NewsAPI key in .env
 ```
+
+That's enough. To use NewsAPI while developing, run `copy .env.example .env` and put your
+key in `.env`.
 
 ```powershell
 streamlit run app.py          # web app at http://localhost:8501
 python main.py --mock         # CLI with sample data
 python main.py --topic Nvidia # CLI, one company
 pip install -r requirements-dev.txt
-pytest                        # 16 tests
-python benchmark.py --n 63    # reference-based ROUGE
+pytest                        # 37 tests
+python benchmark.py           # reference-based ROUGE
 ```
 
 The first run downloads about 2 GB of model weights to the Hugging Face cache
 (`~/.cache/huggingface`); later runs load from disk.
 
-**Deploy to Streamlit Cloud:** push to GitHub; create an app pointing at `app.py`;
-add `NEWS_API_KEY` under Secrets; if memory runs out, set
-`SUMMARIZER_MODEL=sshleifer/distilbart-cnn-12-6`.
+**Deploy to Streamlit Community Cloud (free):** push to GitHub, sign in at
+share.streamlit.io, create an app pointing at `app.py`, and press Deploy. No secrets are
+needed, and a NewsAPI key shouldn't be added (its free plan doesn't allow deployed apps).
+
+What had to change to fit a free host, and why:
+
+| Problem | Fix |
+|---|---|
+| BART + FinBERT needed about 2.9 GB; the limit is about 2.7 GB | 8-bit BART through CTranslate2 |
+| PyTorch's normal Linux package includes several GB of GPU libraries | Direct links to the CPU-only build in `requirements.txt` |
+| NewsAPI's free plan forbids deployed apps | RSS feeds and GDELT, no key needed |
+| Several visitors could start BART at once | One report at a time, finished reports shared for 15 minutes |
+
+**Rehearsal** (a clean copy on Ubuntu, limited to 2 CPUs and 2.7 GB of memory with no swap,
+empty model cache, no API key):
+
+- First start: about 3 minutes, mostly downloading 2 GB of models.
+- Memory: 2.2 GB at the peak (while converting BART), 1.3 GB afterwards.
+- A live 12-story report: 58 s. The same report again: instant.
+
+The real host may be slower, and it clears the model cache and saved reports whenever the
+app restarts.
 
 ---
 
@@ -1449,10 +1538,14 @@ from tracking operations for backpropagation, saving memory and time during infe
 ### Data and preprocessing
 
 **Q: Where does the data come from?**
-NewsAPI's `/everything` endpoint with a market-focused query (or a company query),
-newest first. Its content field is truncated, so I scrape each article URL with
-requests and BeautifulSoup, falling back to the title and description if scraping
-fails.
+Business sites' RSS feeds (CNBC, The Economic Times, Mint, BusinessLine, BBC), plus GDELT
+for company searches, or NewsAPI in development. Those give headlines and short summaries,
+so I scrape each article URL with requests and BeautifulSoup, falling back to the headline
+and summary if scraping fails.
+
+**Q: Why not just use NewsAPI?**
+I started with it, but its free plan is for development only and its articles arrive a day
+late. RSS needs no key, is allowed to be read by programs, and gives more relevant stories.
 
 **Q: How do you scrape the article text?**
 Remove script, style, nav, header, footer, aside and form tags; take the `<article>`
@@ -1493,7 +1586,7 @@ evaluation, `benchmark.py` computes ROUGE against human-written references on
 CNN/DailyMail test articles and compares BART with the Lead-3 baseline.
 
 **Q: What ROUGE scores did you get?**
-On 63 finance-filtered CNN/DailyMail test articles, BART scored 0.445 / 0.240 / 0.329
+On 63 finance-filtered CNN/DailyMail test articles, BART scored 0.442 / 0.237 / 0.330
 on ROUGE-1/2/L, against 0.405 / 0.201 / 0.269 for Lead-3. The 95% bootstrap interval
 of the difference is above zero on all three. It's a small sample from the dataset
 family BART was fine-tuned on, so I don't claim the same scores on live news.
@@ -1515,7 +1608,7 @@ number-faithfulness check.
 **Q: What is Lead-3 and why compare with it?**
 The first three sentences of the article. News is written most-important-first, so
 it's a strong baseline. A neural summariser should beat it to justify its cost. Here
-BART did, on all three ROUGE scores (0.445 vs 0.405 on ROUGE-1).
+BART did, on all three ROUGE scores (0.442 vs 0.405 on ROUGE-1).
 
 **Q: What is hallucination and how do you handle it?**
 Content not supported by the source. I extract and normalise all numbers in each
@@ -1560,8 +1653,15 @@ dict. The CLI, scheduler and Streamlit app all call that one function.
 
 **Q: How does caching work in the app?**
 Streamlit reruns the script on every interaction. `st.cache_resource` keeps the models
-loaded once per server; `st.cache_data(ttl=900)` reuses fetched news for 15 minutes
-to save API quota; `st.session_state` keeps the latest report across reruns.
+loaded once per server, and holds a shared store that reuses finished reports for 15
+minutes; `st.session_state` keeps each visitor's latest report across reruns.
+
+**Q: How did you fit a 400M-parameter model on a free server?**
+Quantisation. I store BART's weights as 8-bit integers instead of 32-bit floats and run
+them with CTranslate2, which cuts BART's memory from about 2.3 GB to 0.7 GB. I re-ran the
+benchmark to check quality: the scores match the original within noise. PyTorch's own
+8-bit mode was tested first and produced nonsense, which is why it matters to check
+the output and not just the memory.
 
 **Q: How do you keep the API key safe?**
 It's read from `.env` or Streamlit secrets, both git-ignored. An `.env.example`
@@ -1569,20 +1669,21 @@ documents the format. Earlier the key was in the code; I removed it and the key
 should be rotated.
 
 **Q: How did you test it?**
-16 pytest tests covering filtering edge cases (including regression tests for real
-bugs), aggregation, evaluation and an end-to-end pipeline run with the models
-stubbed via monkeypatch. Plus full runs on real models with sample and live data.
+37 pytest tests covering filtering edge cases (including regression tests for real
+bugs), news fetching, aggregation, evaluation, the web page and an end-to-end pipeline run
+with the models stubbed via monkeypatch. Plus full runs on real models with sample and live data.
 
 **Q: What's the slowest part and how would you speed it up?**
 BART generation on CPU, about 4-8 s per article. Options: a GPU, batched generation,
-DistilBART, fewer beams, or ONNX/quantisation.
+DistilBART or fewer beams. 8-bit quantisation is already in place.
 
 **Q: How does the scheduler work, and is it production-ready?**
 A loop that runs the pipeline and sleeps, catching errors so one bad run doesn't
 stop it. For production I'd use cron or Task Scheduler, which survive restarts.
 
 **Q: What happens with no API key or no internet?**
-It falls back to 10 built-in sample articles, so the whole pipeline still runs.
+No key is needed. With no internet it falls back to 10 built-in sample articles and says
+so, so the whole pipeline still runs once the models are downloaded.
 
 **Q: What happens if a summary fails?**
 That article gets its first two sentences instead, marked "lead-2 fallback", so

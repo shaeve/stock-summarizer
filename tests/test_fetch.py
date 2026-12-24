@@ -1,0 +1,86 @@
+"""News fetching with the network replaced by canned responses."""
+from datetime import datetime, timezone
+
+import fetch_news
+from fetch_news import _clean_topic, _mentions, build_query, fetch_rss_items, get_news_articles, parse_feed
+
+NOW = datetime(2026, 12, 25, 12, tzinfo=timezone.utc)
+FEED = b"""<rss><channel>
+<item><title>Old story</title><link>https://x.com/old</link><pubDate>Mon, 01 Dec 2025 10:00:00 GMT</pubDate></item>
+<item><title>Nifty &amp;amp; Sensex rise</title><link>https://x.com/a</link>
+  <description>&lt;p&gt;Banks led.&lt;/p&gt;</description><pubDate>Fri, 25 Dec 2026 10:00:00 +0530</pubDate></item>
+<item><title>Newer</title><link>https://x.com/b</link><pubDate>Fri, 25 Dec 2026 09:00:00 GMT</pubDate></item>
+<item><title>Bad link</title><link>javascript:alert(1)</link><pubDate>Fri, 25 Dec 2026 09:00:00 GMT</pubDate></item>
+<item><title>No date</title><link>https://x.com/c</link></item>
+</channel></rss>"""
+
+
+def test_parse_feed_cleans_sorts_and_drops_bad_items():
+    items = parse_feed(FEED, "X", now=NOW)
+    assert [i["title"] for i in items] == ["Newer", "Nifty & Sensex rise"]
+    assert items[1]["blurb"] == "Banks led."
+    assert items[1]["published_at"] == "2026-12-25T04:30:00Z"  # Indian time converted to UTC
+
+
+def _item(title, url):
+    return {"title": title, "source": "S", "url": url, "blurb": "", "published_at": "2026-12-25T00:00:00Z"}
+
+
+def test_feeds_are_interleaved_deduplicated_and_topic_filtered(monkeypatch):
+    feeds = {"a": [_item("A1", "1"), _item("A2 Tesla", "2")], "b": [_item("B1", "3"), _item("A1", "1")]}
+    monkeypatch.setattr(fetch_news, "RSS_FEEDS", [("a", ""), ("b", "")])
+    monkeypatch.setattr(fetch_news, "TOPIC_FEEDS", [])
+    monkeypatch.setattr(fetch_news, "_download_feed", lambda feed: feeds[feed[0]])
+    assert [i["title"] for i in fetch_rss_items()] == ["A1", "B1", "A2 Tesla"]
+    assert [i["title"] for i in fetch_rss_items("tesla")] == ["A2 Tesla"]
+
+
+def test_subscribe_page_falls_back_to_feed_summary(monkeypatch):
+    monkeypatch.setattr(fetch_news, "fetch_full_article", lambda url: "Subscribe now to read more. " * 30)
+    item = _item("Sensex rises", "https://x.com/a") | {"blurb": "The Sensex rose 600 points as banks gained. " * 3}
+    a = fetch_news.scrape_items([item], "RSS feeds")[0]
+    assert a["text"].startswith("Sensex rises. The Sensex rose") and not a["scraped"]
+
+
+def test_company_name_is_not_confused_with_a_common_word():
+    assert _mentions("Reliance", "RELIANCE and Jio rise") and _mentions("nvidia", "Nvidia falls")
+    assert not _mentions("Reliance", "deepens reliance on chipmaker")
+    assert not _mentions("Meta", "Metal stocks rise")
+
+
+def test_topic_cannot_break_the_query():
+    assert _clean_topic('Tesla" OR "x') == "Tesla OR x"
+    assert build_query('a" OR "b').count('"') == 2
+    assert _clean_topic("S&P 500") == "S&P 500"
+
+
+def test_samples_only_when_there_is_no_topic(monkeypatch):
+    monkeypatch.setattr(fetch_news.config, "get_api_key", lambda: None)
+    monkeypatch.setattr(fetch_news, "fetch_free_news", lambda n, t=None: [])
+    assert get_news_articles(10)[0]["mock"]
+    assert get_news_articles(10, topic="Reliance") == []
+
+
+def test_newsapi_failure_falls_back_to_free_sources(monkeypatch):
+    monkeypatch.setattr(fetch_news.config, "get_api_key", lambda: "k")
+    monkeypatch.setattr(fetch_news, "fetch_real_news", lambda *a: [])
+    monkeypatch.setattr(fetch_news, "fetch_free_news", lambda n, t=None: [{"title": "live"}])
+    assert get_news_articles(10) == [{"title": "live"}]
+
+
+def test_gdelt_waits_and_retries_when_rate_limited(monkeypatch):
+    class R:
+        def __init__(self, code, data=None):
+            self.status_code, self._d = code, data
+
+        def json(self):
+            return self._d
+
+    replies = [R(429), R(200, {"articles": [{"title": "Oil up 3 %", "url": "https://x.com", "domain": "x.com",
+                                             "seendate": "20261224T164500Z"}]})]
+    waits = []
+    monkeypatch.setattr(fetch_news.requests, "get", lambda *a, **k: replies.pop(0))
+    monkeypatch.setattr(fetch_news.time, "sleep", waits.append)
+    items = fetch_news.fetch_gdelt_items("Oil", 10)
+    assert waits == [8]
+    assert items[0]["title"] == "Oil up 3%" and items[0]["published_at"] == "2026-12-24T16:45:00Z"

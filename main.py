@@ -3,7 +3,7 @@
 
     python main.py                      # market-wide report
     python main.py --topic "Reliance"   # one company or sector
-    python main.py --mock               # built-in sample articles, no API key needed
+    python main.py --mock               # built-in sample articles, no internet needed
 """
 import argparse
 import sys
@@ -17,13 +17,16 @@ from save_output import save_report
 def main(argv=None):
     p = argparse.ArgumentParser(description="AI stock news summariser (BART + FinBERT)")
     p.add_argument("--num", type=int, default=config.DEFAULT_NUM_ARTICLES,
-                   help="articles to request from NewsAPI (default %(default)s)")
+                   help="articles to fetch (default %(default)s)")
+    p.add_argument("--stories", type=int, default=config.MAX_STORIES,
+                   help="most stories to summarise (default %(default)s)")
     p.add_argument("--topic", default=None, help="company, ticker or sector to focus on")
     p.add_argument("--mock", action="store_true", help="use the built-in sample articles")
     p.add_argument("--no-save", action="store_true", help="do not write outputs/")
     args = p.parse_args(argv)
 
-    report = run_pipeline(num_articles=args.num, topic=args.topic, use_mock=args.mock)
+    report = run_pipeline(num_articles=args.num, topic=args.topic, use_mock=args.mock,
+                          max_stories=args.stories)
     md = generate_daily_summary(report)
 
     if hasattr(sys.stdout, "reconfigure"):

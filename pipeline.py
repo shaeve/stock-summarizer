@@ -17,7 +17,8 @@ from summarizer import summarize_articles
 
 
 def run_pipeline(num_articles: int = config.DEFAULT_NUM_ARTICLES, topic: str | None = None,
-                 use_mock: bool = False, articles: list | None = None, progress=None) -> dict:
+                 use_mock: bool = False, articles: list | None = None, progress=None,
+                 max_stories: int = config.MAX_STORIES) -> dict:
     """Run everything and return a report dict (see save_output.py for the on-disk form).
 
     progress(stage: str, fraction: float) is called as work advances, if given.
@@ -32,16 +33,19 @@ def run_pipeline(num_articles: int = config.DEFAULT_NUM_ARTICLES, topic: str | N
     t0 = time.perf_counter()
 
     if articles is None:
-        step("Fetching news", 0.02)
+        step("Fetching news" + (" (company searches can take a minute)" if topic else ""), 0.02)
         articles = get_news_articles(num_articles, topic=topic, use_mock=use_mock)
     timings["fetch_s"] = time.perf_counter() - t0
 
     step("Filtering articles", 0.15)
     clean, stats = filter_articles(articles)
+    stats["over_limit"] = max(0, len(clean) - max_stories)
+    clean = clean[:max_stories]
+    stats["kept"] = len(clean)
     report = {
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "topic": topic or "",
-        "data_source": "Sample data" if any(a.get("mock") for a in articles) else "NewsAPI",
+        "data_source": " + ".join(dict.fromkeys(a.get("via", "NewsAPI") for a in articles)) or "none",
         "models": {"summarizer": config.SUMMARIZER_MODEL, "sentiment": config.SENTIMENT_MODEL},
         "filter_stats": stats,
         "articles": [],

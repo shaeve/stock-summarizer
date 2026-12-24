@@ -1,8 +1,18 @@
-transformers>=4.40
-torch>=2.1
-streamlit>=1.33
-pandas>=2.0
+transformers>=5.0,<6
+ctranslate2>=4.6,<5
+streamlit>=1.50,<2
+pandas>=2.2
 requests>=2.31
 beautifulsoup4>=4.12
 python-dotenv>=1.0
 rouge-score>=0.1.2
+
+# PyTorch. The normal Linux build brings several GB of GPU libraries that a free
+# host can't use, so 64-bit Linux gets the small CPU-only build by direct link.
+# (The usual "--extra-index-url .../whl/cpu" line fails with uv, the installer
+# Streamlit Community Cloud uses.)
+torch @ https://download.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp311-cp311-manylinux_2_28_x86_64.whl ; sys_platform == "linux" and platform_machine == "x86_64" and python_version == "3.11"
+torch @ https://download.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl ; sys_platform == "linux" and platform_machine == "x86_64" and python_version == "3.12"
+torch @ https://download.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp313-cp313-manylinux_2_28_x86_64.whl ; sys_platform == "linux" and platform_machine == "x86_64" and python_version == "3.13"
+torch @ https://download.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp314-cp314-manylinux_2_28_x86_64.whl ; sys_platform == "linux" and platform_machine == "x86_64" and python_version == "3.14"
+torch>=2.6 ; sys_platform != "linux" or platform_machine != "x86_64"

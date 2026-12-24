@@ -12,7 +12,7 @@ Streamlit web app.
 ## Pipeline
 
 ```
-NewsAPI ──► parallel scraping (8 threads, BeautifulSoup)
+RSS feeds / GDELT / NewsAPI ──► parallel scraping (8 threads, BeautifulSoup)
         ──► rule-based filter: boilerplate strip · notice/opinion · length ·
             off-topic (crypto, lifestyle) · financial relevance · near-duplicates (Jaccard)
         ──► BART  ─ abstractive summary per article (beam search, token-aware length)
@@ -24,10 +24,11 @@ NewsAPI ──► parallel scraping (8 threads, BeautifulSoup)
 
 | File | Role |
 |---|---|
-| `config.py` | Model names, limits, API-key lookup (env vars override everything) |
-| `fetch_news.py` | NewsAPI query (market-wide or one company/sector) and parallel scraping |
+| `config.py` | Model names, limits, API-key lookup (most settings can be set with env vars) |
+| `fetch_news.py` | News sources (market-wide or one company/sector) and parallel scraping |
 | `preprocess.py` | Cleaning and filtering, with a count for each rejection reason |
-| `summarizer.py` | BART via `AutoModelForSeq2SeqLM.generate`, loaded on first use |
+| `summarizer.py` | BART, run as 8-bit CTranslate2 (default) or full-precision PyTorch |
+| `convert_model.py` | One-time conversion of BART to the 8-bit format |
 | `sentiment.py` | FinBERT sentence-level scoring and aggregation |
 | `insight.py` | Mood, net tone score, sector tone, top stories |
 | `evaluation.py` | ROUGE-1/2/L, number faithfulness, novel bigrams, compression |
@@ -35,22 +36,25 @@ NewsAPI ──► parallel scraping (8 threads, BeautifulSoup)
 | `daily_summary.py` | Markdown report |
 | `save_output.py` | Saves `.md` + `.json`, loads history |
 | `main.py` / `scheduler.py` / `app.py` | CLI / interval runner / Streamlit UI |
+| `web_helpers.py` | Safe display of web text, shared 15-minute report cache |
 | `benchmark.py` | Reference-based ROUGE on CNN/DailyMail, BART vs. Lead-3 |
 | `tests/` | pytest suite (models stubbed, runs in seconds) |
 
 ## Setup
 
-Python 3.10+.
+Python 3.11 to 3.14.
 
 ```bash
 python -m venv .venv
 .venv\Scripts\activate            # Windows  (macOS/Linux: source .venv/bin/activate)
 pip install -r requirements.txt
-copy .env.example .env            # then put your NewsAPI key in .env
 ```
 
-Get a free key at <https://newsapi.org/register>. Without a key the app uses
-built-in sample articles, and every feature still works.
+No API key is needed: live news comes from publishers' RSS feeds and the
+[GDELT Project](https://www.gdeltproject.org/). For local development you can use
+[NewsAPI](https://newsapi.org/register) instead: `copy .env.example .env`, then put
+your key in `.env`. If no source answers, the app shows built-in sample articles and
+says so.
 
 ## Run
 
@@ -61,10 +65,11 @@ python main.py --topic "Reliance"     # CLI, one company or sector
 python main.py --mock                 # CLI, sample articles
 python scheduler.py --hours 24        # run every 24 h
 pytest                                # tests (pip install -r requirements-dev.txt)
-python benchmark.py --n 63            # reference-based ROUGE (needs `datasets`)
+python benchmark.py                   # reference-based ROUGE (needs `datasets`)
 ```
 
-The first run downloads the models (about 1.6 GB for BART and 0.4 GB for FinBERT).
+The first run downloads the models (about 1.6 GB for BART and 0.4 GB for FinBERT)
+and converts BART to 8-bit, which is then kept in `~/.cache/stock_summarizer`.
 
 ## Evaluation: what the numbers mean
 
@@ -89,12 +94,17 @@ that has at least 3 distinct market keywords in its first 3,000 characters:
 
 | Metric | BART | Lead-3 | Difference (95% CI) |
 |---|---|---|---|
-| ROUGE-1 | **0.445** | 0.405 | +0.041 (+0.016 to +0.065) |
-| ROUGE-2 | **0.240** | 0.201 | +0.040 (+0.014 to +0.067) |
-| ROUGE-L | **0.329** | 0.269 | +0.060 (+0.034 to +0.087) |
+| ROUGE-1 | **0.442** | 0.405 | +0.037 (+0.011 to +0.064) |
+| ROUGE-2 | **0.237** | 0.201 | +0.037 (+0.009 to +0.066) |
+| ROUGE-L | **0.330** | 0.269 | +0.061 (+0.033 to +0.090) |
 
-Differences are calculated before rounding. The confidence intervals come from a separate paired bootstrap over the articles;
-`benchmark.py` itself writes only the mean scores, to `outputs/benchmark.json`.
+The confidence intervals come from a paired bootstrap over the articles. All of this is
+printed by `python benchmark.py` and saved to `outputs/benchmark.json`. Differences are
+calculated before rounding.
+
+These are for the 8-bit model the app uses. Full-precision BART
+(`SUMMARIZER_BACKEND=torch`) scored 0.445 / 0.240 / 0.329, so shrinking the model to
+about a third of the memory made no measurable difference.
 
 How to read them:
 
@@ -105,22 +115,42 @@ How to read them:
 * ROUGE-L here is the plain sentence-agnostic version, so don't compare it directly
   with the ROUGE-L in the BART paper.
 
-## Deploying on Streamlit Cloud
+## Deploying on Streamlit Community Cloud (free)
 
-1. Push to GitHub (`.env`, `secrets.toml` and `outputs/` are git-ignored).
-2. On share.streamlit.io, create an app with `app.py` as the entry point.
-3. Under **Settings → Secrets** add `NEWS_API_KEY = "..."`.
-4. If the app runs out of memory, also add
-   `SUMMARIZER_MODEL = "sshleifer/distilbart-cnn-12-6"` as an environment
-   variable or secret.
+1. Push the project to a GitHub repository (`.env`, `secrets.toml` and `outputs/`
+   are git-ignored, so no key is uploaded).
+2. Sign in at <https://share.streamlit.io> with GitHub and choose **Create app**.
+3. Pick the repository, branch `main` and main file `app.py`, then **Deploy**.
+
+No secrets or settings are needed. **Don't add a NewsAPI key there:** its free plan
+is for development only and doesn't allow deployed apps.
+
+What to expect:
+
+* The first start takes a few minutes: it downloads 2 GB of models and converts BART.
+  In a Linux rehearsal limited to 2 CPUs and 2.7 GB of memory (Community Cloud's
+  approximate maximum), starting from nothing took about 3 minutes, a 12-story live
+  report about 1 minute, and memory peaked at 2.2 GB. The real host may be slower.
+* The app sleeps after a period without visitors, and restarts from scratch when
+  someone wakes it.
+* Saved reports (History) are cleared on every restart.
+* One report is built at a time; other visitors wait their turn. Repeating the same
+  request within 15 minutes is instant.
+
+Useful environment variables or root-level secrets: `MAX_STORIES` (default 12) for
+shorter runs, `CPU_THREADS`, and `SUMMARIZER_BACKEND = "torch"` for the
+full-precision model on a machine with 4 GB or more to spare.
 
 ## Known limitations
 
-* NewsAPI's free tier truncates content; full text depends on scraping, which
-  fails on paywalled sites (the headline and description are used instead).
+* Full text depends on scraping, which fails on paywalled sites (the headline and
+  description are used instead).
+* Company searches cover the last few days only, and a quiet company may have no
+  results. GDELT, the backup search, is slow and refuses repeated requests.
+* RSS feeds are offered for personal, non-commercial use, so check each publisher's
+  terms before turning this into a commercial product.
 * BART can still hallucinate. The number check catches wrong figures, not wrong names.
 * Sector tagging and filtering are keyword-based.
-* The free NewsAPI tier allows 100 requests a day; the app caches fetches for 15 minutes.
 
 ## Models
 
