@@ -1,5 +1,8 @@
 # AI Stock News Summariser
 
+**[Try the live app](https://shaeve-stock-summarizer-app-beafbm.streamlit.app/)** (if it has been asleep, the first
+report takes a few minutes while the models load)
+
 Fetches the day's stock-market news, filters out noise, summarises each story with
 **BART** (abstractive, encoder-decoder transformer), scores its tone with **FinBERT**
 (financial sentiment), and builds a daily briefing with a market-mood statement,
