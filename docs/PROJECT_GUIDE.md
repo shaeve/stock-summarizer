@@ -67,8 +67,9 @@ BeautifulSoup (scraping), rouge-score (evaluation), Streamlit (web app), pytest 
 > confidence-weighted market tone and a sector breakdown. Because live news has no
 > reference summaries, I evaluate with ROUGE against the source plus a check that
 > flags any number in a summary that isn't in the article, and I have a separate
-> benchmark script for proper reference-based ROUGE. It runs as a CLI, a scheduler,
-> and a cached Streamlit app."
+> benchmark against human-written summaries, where BART scored ROUGE-1 0.445 versus
+> 0.405 for a first-three-sentences baseline on 63 articles. It runs as a CLI, a
+> scheduler, and a cached Streamlit app."
 
 **What it is NOT:** it does not predict prices and does not give buy/sell advice. It
 describes the *tone of news coverage*. Say this clearly if asked.
@@ -129,7 +130,8 @@ factual safety.
 
 **Lead-3** is a famous baseline: just take the first three sentences. News articles
 put the most important facts first (the "inverted pyramid" style), so Lead-3 is
-surprisingly strong. `benchmark.py` compares BART against it.
+surprisingly strong. `benchmark.py` compares BART against it, and BART came out ahead
+(section 10).
 
 ### 3.3 Tokenisation
 
@@ -316,7 +318,7 @@ generate fluent output, which is exactly what summarisation needs.
 16 attention heads, about **400 million parameters**, max input **1024 tokens**.
 `bart-large-cnn` reported ROUGE-1/2/L ≈ 44.2 / 21.3 / 40.9 on the CNN/DailyMail test
 set in the BART paper. (Those are *their* numbers on *their* dataset, not this
-project's; see section 7.)
+project's; see section 10.)
 
 **The model file is about 1.6 GB.** For low-memory hosting, the project can switch
 to `sshleifer/distilbart-cnn-12-6`, a smaller "distilled" version with 6 decoder
@@ -935,7 +937,9 @@ script can:
 5. Prints and saves the averages to `outputs/benchmark.json`.
 
 If BART scores above Lead-3, the neural model adds value over the trivial baseline.
-Run it with `pip install datasets` then `python benchmark.py --n 50`.
+It does: see section 10 for the scores. Run it with `pip install datasets` then
+`python benchmark.py --n 63`. Only 63 test articles pass the keyword rule, so a larger
+`--n` adds nothing, and a smaller one gives slightly different scores.
 
 ### `tests/`: automated tests (pytest)
 
@@ -1084,8 +1088,9 @@ are just a smaller fraction of longer articles.
 **How to say this in an interview:** "Live news has no reference summaries, so the
 app reports ROUGE against the source as a sanity check and labels it that way. For
 the real, reference-based score, I wrote `benchmark.py`, which evaluates on the
-CNN/DailyMail test set against human highlights and compares with the Lead-3
-baseline." This shows you understand the metric, which is a strong signal.
+CNN/DailyMail test set against human highlights. BART scored 0.445 / 0.240 / 0.329
+on ROUGE-1/2/L, against 0.405 / 0.201 / 0.269 for the Lead-3 baseline." This shows you
+understand the metric, which is a strong signal.
 
 ### 7.3 Number faithfulness (hallucination check)
 
@@ -1248,9 +1253,41 @@ how you prevented it coming back (a test)**.
 - Time: summarise 83.6 s, sentiment 4.9 s, total 88.6 s. **BART is the bottleneck**
   (roughly 4-8 s per article on CPU with 4 beams); FinBERT is fast.
 
-**Reference-based benchmark:** not yet run. Run `python benchmark.py --n 50` and
-quote *those* numbers when asked for ROUGE. Don't quote the BART paper's numbers
-as yours.
+**Reference-based benchmark (63 CNN/DailyMail test articles, CPU):**
+
+These are the numbers to quote when asked for ROUGE, because they compare each
+summary with a **human-written** one. Don't quote the BART paper's numbers as yours.
+
+| Metric (mean F1) | BART | Lead-3 | Difference | 95% CI of the difference | BART better on |
+|---|---|---|---|---|---|
+| ROUGE-1 | **0.445** | 0.405 | +0.041 | +0.016 to +0.065 | 41 of 63 |
+| ROUGE-2 | **0.240** | 0.201 | +0.040 | +0.014 to +0.067 | 37 of 63 |
+| ROUGE-L | **0.329** | 0.269 | +0.060 | +0.034 to +0.087 | 44 of 63 |
+
+(Differences are calculated before rounding.)
+
+- **What the interval means:** I resampled the 63 articles with replacement many times
+  and recomputed the BART-minus-Lead-3 difference each time (a *paired bootstrap*).
+  The middle 95% of those differences stays above zero for all three metrics, so the
+  lead is unlikely to be luck in which articles were picked. This was a separate
+  calculation; `benchmark.py` saves only the mean scores.
+- **Length:** BART averaged 61 words, Lead-3 78, and the human summaries 54. Being
+  closer to the human length probably helps BART's F1 a little.
+- **Number faithfulness:** 100% across the 54 summaries that contained numbers.
+- **Finance-only check:** 32 of the 63 also pass the app's own filter. On those, BART
+  scored 0.480 / 0.281 / 0.368 and Lead-3 0.418 / 0.216 / 0.282. Quote the 63-article
+  result as the main one, since that is the full benchmark.
+
+Caveats to say out loud:
+
+- The sample is small: only 63 of the 11,490 test articles pass the keyword rule, and
+  some of those aren't really finance (a few are about football).
+- `bart-large-cnn` was fine-tuned on the *training* split of this dataset. The test
+  articles were held out, but they're the same kind of article, so this doesn't show
+  how well BART does on live NewsAPI stories.
+- ROUGE-L here is the plain version (`rougeL`). Summarisation papers usually report a
+  version that works sentence by sentence (`rougeLsum`), so don't compare 0.329
+  directly with the paper's 40.9.
 
 ---
 
@@ -1258,7 +1295,8 @@ as yours.
 
 **Limitations (say these honestly when asked):**
 
-- No reference summaries for live news, so the app's ROUGE is only a sanity check.
+- No reference summaries for live news, so the app's ROUGE is only a sanity check. The
+  reference-based benchmark uses 63 CNN/DailyMail articles, not live news.
 - BART can still hallucinate; the number check doesn't catch wrong names or claims.
 - Scraping fails on paywalled or JavaScript-heavy sites; then only the short NewsAPI
   snippet is available.
@@ -1306,7 +1344,7 @@ python main.py --mock         # CLI with sample data
 python main.py --topic Nvidia # CLI, one company
 pip install -r requirements-dev.txt
 pytest                        # 16 tests
-python benchmark.py --n 50    # reference-based ROUGE
+python benchmark.py --n 63    # reference-based ROUGE
 ```
 
 The first run downloads about 2 GB of model weights to the Hugging Face cache
@@ -1454,6 +1492,12 @@ plus a number-faithfulness check and an abstractiveness measure. For standard
 evaluation, `benchmark.py` computes ROUGE against human-written references on
 CNN/DailyMail test articles and compares BART with the Lead-3 baseline.
 
+**Q: What ROUGE scores did you get?**
+On 63 finance-filtered CNN/DailyMail test articles, BART scored 0.445 / 0.240 / 0.329
+on ROUGE-1/2/L, against 0.405 / 0.201 / 0.269 for Lead-3. The 95% bootstrap interval
+of the difference is above zero on all three. It's a small sample from the dataset
+family BART was fine-tuned on, so I don't claim the same scores on live news.
+
 **Q: Isn't comparing a summary with its own article meaningless?**
 It isn't a quality score in the usual sense, and I label it that way. It tells you
 how much the summary draws from the article and how condensed it is. The true
@@ -1470,12 +1514,13 @@ number-faithfulness check.
 
 **Q: What is Lead-3 and why compare with it?**
 The first three sentences of the article. News is written most-important-first, so
-it's a strong baseline. A neural summariser should beat it to justify its cost.
+it's a strong baseline. A neural summariser should beat it to justify its cost. Here
+BART did, on all three ROUGE scores (0.445 vs 0.405 on ROUGE-1).
 
 **Q: What is hallucination and how do you handle it?**
 Content not supported by the source. I extract and normalise all numbers in each
-summary and flag any not found in the article. In both runs, 100% of summary numbers
-were supported.
+summary and flag any not found in the article. In the sample run, the live run and the
+benchmark, 100% of summary numbers were supported.
 
 **Q: Your ROUGE was 0.79 on sample data and 0.41 on live data. Why?**
 Because it's measured against the source: the sample articles are about 50 words,

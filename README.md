@@ -61,7 +61,7 @@ python main.py --topic "Reliance"     # CLI, one company or sector
 python main.py --mock                 # CLI, sample articles
 python scheduler.py --hours 24        # run every 24 h
 pytest                                # tests (pip install -r requirements-dev.txt)
-python benchmark.py --n 50            # reference-based ROUGE (needs `datasets`)
+python benchmark.py --n 63            # reference-based ROUGE (needs `datasets`)
 ```
 
 The first run downloads the models (about 1.6 GB for BART and 0.4 GB for FinBERT).
@@ -80,8 +80,30 @@ labelled "vs. source" throughout. Two extra checks cover what ROUGE misses:
 
 For the standard reference-based ROUGE, `benchmark.py` scores BART against
 human-written highlights from finance-related CNN/DailyMail test articles and
-compares it with the Lead-3 baseline. Report the numbers it writes to
-`outputs/benchmark.json`, not the published BART paper figures.
+compares it with the Lead-3 baseline (the article's first three sentences).
+
+### Benchmark results
+
+Mean F1 on 63 articles, which is every article in the 11,490-article test split
+that has at least 3 distinct market keywords in its first 3,000 characters:
+
+| Metric | BART | Lead-3 | Difference (95% CI) |
+|---|---|---|---|
+| ROUGE-1 | **0.445** | 0.405 | +0.041 (+0.016 to +0.065) |
+| ROUGE-2 | **0.240** | 0.201 | +0.040 (+0.014 to +0.067) |
+| ROUGE-L | **0.329** | 0.269 | +0.060 (+0.034 to +0.087) |
+
+Differences are calculated before rounding. The confidence intervals come from a separate paired bootstrap over the articles;
+`benchmark.py` itself writes only the mean scores, to `outputs/benchmark.json`.
+
+How to read them:
+
+* The sample is small, and the keyword rule lets in some non-finance stories
+  (a few are about football).
+* `bart-large-cnn` was fine-tuned on the training split of this same dataset, so
+  these scores don't show how well it does on live NewsAPI articles.
+* ROUGE-L here is the plain sentence-agnostic version, so don't compare it directly
+  with the ROUGE-L in the BART paper.
 
 ## Deploying on Streamlit Cloud
 
