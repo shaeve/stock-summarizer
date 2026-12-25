@@ -1,5 +1,5 @@
 # train_tone.py
-"""Fine-tune FinBERT on labelled finance posts, on an ordinary laptop CPU.
+"""Fine-tune RoBERTa to judge the tone of finance posts, on an ordinary laptop CPU.
 
 Trains on the training split of zeroshot/twitter-financial-news-sentiment and never
 looks at the validation split, which benchmark_tone.py uses as the test:
@@ -7,14 +7,13 @@ looks at the validation split, which benchmark_tone.py uses as the test:
 - Training posts that also appear in the test (or start the same way) are removed.
 - A tenth of the training posts is held back to choose the best epoch.
 
-Only the top layers are trained. The lower ones stay frozen, so their output is worked
-out once and reused, which cuts the time and memory a lot.
+Only the top 6 of its 12 layers and a new classifier are trained. The lower ones stay
+frozen, so their output is worked out once and reused, which saves time and memory.
 
-The result is a 58 MB file with just the trained layers, small enough for the GitHub repo.
-It is adapted from FinBERT, so it keeps FinBERT's licence (see model/README.md).
+The result is an 86 MB file with just the trained layers, small enough for the GitHub repo.
 
     pip install -r requirements-dev.txt
-    python train_tone.py           # about 20 minutes, writes model/finbert_top_layers.safetensors
+    python train_tone.py           # about 90 minutes, writes model/roberta_top_layers.safetensors
     python benchmark_tone.py       # test it
 """
 import argparse
@@ -65,19 +64,20 @@ def save_top_layers(model, frozen: int, path: str):
     """Write only what was trained, in half precision."""
     from safetensors.torch import save_file
 
-    top = tuple(f"bert.encoder.layer.{i}." for i in range(frozen, 12)) + ("bert.pooler.", "classifier.")
+    top = tuple(f"roberta.encoder.layer.{i}." for i in range(frozen, 12)) + ("classifier.",)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     save_file({k: v.half().contiguous() for k, v in model.state_dict().items() if k.startswith(top)}, path)
 
 
 class TopLayers:
-    """FinBERT cut in two: a frozen bottom that runs once and a top that is trained."""
+    """RoBERTa cut in two: a frozen bottom that runs once and a top that is trained."""
 
     def __init__(self, model, frozen: int):
-        self.model, self.bert, self.frozen = model, model.bert, frozen
+        self.model, self.frozen = model, frozen
+        self.embeddings, self.layers = model.roberta.embeddings, model.roberta.encoder.layer
         for p in model.parameters():
             p.requires_grad = False
-        self.parts = list(self.bert.encoder.layer[frozen:]) + [self.bert.pooler, model.classifier]
+        self.parts = list(self.layers[frozen:]) + [model.classifier]
         self.params = [p for m in self.parts for p in m.parameters()]
         for p in self.params:
             p.requires_grad = True
@@ -91,11 +91,10 @@ class TopLayers:
         return x
 
     def bottom(self, ids, mask):
-        return self._run(self.bert.encoder.layer[:self.frozen], self.bert.embeddings(input_ids=ids), mask)
+        return self._run(self.layers[:self.frozen], self.embeddings(input_ids=ids), mask)
 
     def top(self, x, mask):
-        x = self.bert.pooler(self._run(self.bert.encoder.layer[self.frozen:], x, mask))
-        return self.model.classifier(self.model.dropout(x))
+        return self.model.classifier(self._run(self.layers[self.frozen:], x, mask))
 
 
 def main():
@@ -104,11 +103,12 @@ def main():
     from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
     p = argparse.ArgumentParser()
-    p.add_argument("--frozen", type=int, default=8, help="how many of the 12 layers stay as they are")
-    p.add_argument("--epochs", type=int, default=4)
+    p.add_argument("--frozen", type=int, default=6, help="how many of the 12 layers stay as they are")
+    p.add_argument("--epochs", type=int, default=5)
     p.add_argument("--lr", type=float, default=3e-5)
+    p.add_argument("--head-lr", type=float, default=1e-4, help="the classifier starts from nothing, so it learns faster")
     p.add_argument("--limit", type=int, default=None, help="use fewer posts, for a quick try")
-    p.add_argument("--out", default=config.SENTIMENT_LAYERS)
+    p.add_argument("--out", default=config.TONE_LAYERS)
     a = p.parse_args()
     torch.manual_seed(0)
     rng = random.Random(0)
@@ -119,10 +119,10 @@ def main():
         train, dev = train[:a.limit], dev[:a.limit // 5]
     print(f"{len(train)} posts to train on, {len(dev)} held back", flush=True)
 
-    base = {"pretrained_model_name_or_path": config.FINBERT, "revision": config.FINBERT_REVISION}
+    base = {"pretrained_model_name_or_path": config.TONE_BASE, "revision": config.TONE_REVISION}
     tokenizer = AutoTokenizer.from_pretrained(**base)
-    model = AutoModelForSequenceClassification.from_pretrained(**base).eval()
-    order = [model.config.id2label[i].lower() for i in range(3)]
+    model = AutoModelForSequenceClassification.from_pretrained(**base, num_labels=len(LABELS)).float().eval()
+    order = list(LABELS)
     net = TopLayers(model, a.frozen)
 
     def encode(rows):
@@ -131,7 +131,8 @@ def main():
         out = [None] * len(rows)
         with torch.no_grad():
             for group in batches(ids, 32):
-                x = torch.nn.utils.rnn.pad_sequence([torch.tensor(ids[i]) for i in group], batch_first=True)
+                x = torch.nn.utils.rnn.pad_sequence([torch.tensor(ids[i]) for i in group], batch_first=True,
+                                                    padding_value=tokenizer.pad_token_id)
                 mask = (torch.arange(x.shape[1])[None] < torch.tensor([len(ids[i]) for i in group])[:, None]).long()
                 h = net.bottom(x, mask)
                 if out[group[0]] is None and group[0] == batches(ids, 32)[0][0]:  # the two halves must equal the whole
@@ -159,19 +160,17 @@ def main():
     dev_x, dev_y = encode(dev)
     train_x, train_y = encode(train)
     print(f"Frozen layers done in {time.time() - start:.0f}s", flush=True)
-    r = evaluate(dev_x, dev_y)
-    print(f"before    held back: accuracy {r['accuracy']:.3f}, macro F1 {r['macro_f1']:.3f}", flush=True)
 
     steps = a.epochs * len(batches(train_x, 32))
-    optimiser = torch.optim.AdamW(net.params, lr=a.lr, weight_decay=0.01)
+    optimiser = torch.optim.AdamW([{"params": [p for m in net.parts[:-1] for p in m.parameters()], "lr": a.lr},
+                                   {"params": net.parts[-1].parameters(), "lr": a.head_lr}], weight_decay=0.01)
     warm = max(1, steps // 10)
     schedule = torch.optim.lr_scheduler.LambdaLR(
         optimiser, lambda s: min((s + 1) / warm, max(0.0, (steps - s) / max(1, steps - warm))))
-    best, history = r["macro_f1"], []
+    best, history = 0.0, []
     for epoch in range(1, a.epochs + 1):
         for part in net.parts:
             part.train()
-        model.dropout.train()
         total = 0.0
         for group in batches(train_x, 32, rng):
             loss = torch.nn.functional.cross_entropy(net.top(*stack(train_x, group)), train_y[group])

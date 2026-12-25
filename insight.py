@@ -1,7 +1,7 @@
 # insight.py
 """Turn per-article sentiment into a market-mood statement.
 
-Uses FinBERT's probabilities (net score = P(positive) - P(negative)) instead of
+Uses the tone model's probabilities (net score = P(positive) - P(negative)) instead of
 only counting labels, so a 51%-positive article no longer counts the same as a
 99%-positive one. Articles are also grouped by sector.
 

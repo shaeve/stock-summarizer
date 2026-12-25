@@ -10,13 +10,14 @@ load_dotenv()
 
 # Models
 SUMMARIZER_MODEL = os.getenv("SUMMARIZER_MODEL", "facebook/bart-large-cnn")
-FINBERT = "ProsusAI/finbert"
-SENTIMENT_MODEL = os.getenv("SENTIMENT_MODEL", FINBERT)
-# The part of FinBERT this project fine-tuned (see train_tone.py), kept in the repo and
-# laid over the original. SENTIMENT_LAYERS=none runs the original model instead.
-SENTIMENT_LAYERS = os.getenv(
-    "SENTIMENT_LAYERS", os.path.join(os.path.dirname(os.path.abspath(__file__)), "model", "finbert_top_layers.safetensors"))
-FINBERT_REVISION = "0bc2ac10dda6929bcb1f77ccc43c7ec5c424f031"  # the exact version the layers were trained on
+# Tone: RoBERTa with its top layers fine-tuned by train_tone.py. Those layers are kept in the
+# repo and laid over the original, so they need this exact version of it.
+TONE_BASE = "FacebookAI/roberta-base"
+TONE_REVISION = "e2da8e2f811d1448a5b465c236feacd80ffbac7b"
+TONE_LAYERS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "model", "roberta_top_layers.safetensors")
+TONE_LABELS = ("negative", "positive", "neutral")  # the order it was trained with
+# Any other three-label tone model from Hugging Face is used as it is, e.g. ProsusAI/finbert.
+SENTIMENT_MODEL = os.getenv("SENTIMENT_MODEL", TONE_BASE)
 
 # How BART runs. "ctranslate2" is an 8-bit copy of the same model: about 0.7 GB
 # of memory instead of 2.3 GB, so it fits a free host. "torch" is the original
@@ -43,7 +44,7 @@ SUMMARY_MAX_TOKENS = 142
 SUMMARY_MIN_TOKENS = 30
 NUM_BEAMS = 4
 
-# Sentiment: how many sentences of each article FinBERT reads
+# Sentiment: how many sentences of each article the tone model reads
 SENTIMENT_MAX_SENTENCES = 10
 
 OUTPUT_DIR = os.getenv("OUTPUT_DIR", "outputs")

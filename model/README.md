@@ -1,12 +1,9 @@
-# Fine-tuned FinBERT layers
+# Fine-tuned RoBERTa layers
 
-`finbert_top_layers.safetensors` holds the top 4 of FinBERT's 12 layers, its pooler and its classifier, in half
-precision. `sentiment.py` loads the original FinBERT and lays these on top. `train_tone.py` made the file.
+`roberta_top_layers.safetensors` holds the top 6 of RoBERTa's 12 layers and a new three-label classifier, in half
+precision. `sentiment.py` loads the original RoBERTa and lays these on top. `train_tone.py` made the file.
 
-**Adapted from** [ProsusAI/finbert](https://huggingface.co/ProsusAI/finbert) by Prosus AI (Dogu Araci,
-[paper](https://arxiv.org/abs/1908.10063)), revision `0bc2ac1`.
-**Change made:** those layers were trained further on 8,320 posts from
+**Adapted from** [FacebookAI/roberta-base](https://huggingface.co/FacebookAI/roberta-base)
+([paper](https://arxiv.org/abs/1907.11692)), revision `e2da8e2`, MIT licence.
+**Change made:** those layers were trained on 8,320 posts from
 [zeroshot/twitter-financial-news-sentiment](https://huggingface.co/datasets/zeroshot/twitter-financial-news-sentiment) (MIT licence).
-
-**Licence:** [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/), the same as FinBERT. You may share
-and adapt this file for non-commercial use if you credit the authors and keep the same licence.

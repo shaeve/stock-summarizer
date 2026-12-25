@@ -1,5 +1,5 @@
 # benchmark_tone.py
-"""How often does FinBERT get the tone right?
+"""How often does the model get the tone right?
 
 Compares its label with a human label on 2,388 short finance posts, the validation
 split of zeroshot/twitter-financial-news-sentiment (MIT licence). train_tone.py never
@@ -11,8 +11,8 @@ whole-article score (several sentences averaged, headline counted twice).
     pip install -r requirements-dev.txt
     python benchmark_tone.py       # one to two minutes on a laptop
 
-That tests the app's fine-tuned model. To test the original FinBERT, set
-SENTIMENT_LAYERS=none first. Results go to outputs/benchmark_tone_<model>.json.
+That tests the app's fine-tuned RoBERTa. To compare another model, set
+SENTIMENT_MODEL first, e.g. to ProsusAI/finbert. Results go to outputs/benchmark_tone_<model>.json.
 """
 import json
 import os
@@ -21,7 +21,7 @@ import random
 import config
 
 DATASET, FILE = "zeroshot/twitter-financial-news-sentiment", "sent_valid.csv"
-LABELS = ("negative", "positive", "neutral")  # the dataset's 0 (bearish), 1 (bullish), 2 (neutral)
+LABELS = config.TONE_LABELS  # the dataset's 0 (bearish), 1 (bullish), 2 (neutral)
 
 
 def load_samples():
@@ -75,9 +75,7 @@ def main():
     for i, row in zip(order, score_sentences([texts[i] for i in order], batch_size=32)):
         predicted[i] = max(LABELS, key=lambda k: row[k])
         sure[i] = row[predicted[i]]
-    name = "finbert-original" if config.SENTIMENT_LAYERS == "none" else "finbert-tuned"
-    if config.SENTIMENT_MODEL != config.FINBERT:
-        name = os.path.basename(config.SENTIMENT_MODEL)
+    name = os.path.basename(config.SENTIMENT_MODEL) + ("-tuned" if config.SENTIMENT_MODEL == config.TONE_BASE else "")
     result = {"model": name, **report(truth, predicted)}
     result["accuracy_range_95"] = accuracy_range(truth, predicted)
 
@@ -91,7 +89,7 @@ def main():
     print(f"{'':10}{'precision':>10}{'recall':>8}{'F1':>7}{'posts':>7}")
     for k, v in result["per_label"].items():
         print(f"{k:10}{v['precision']:10.3f}{v['recall']:8.3f}{v['f1']:7.3f}{v['count']:7}")
-    print("\nHuman label (row) against FinBERT's label (column)")
+    print("\nHuman label (row) against the model's label (column)")
     print(f"{'':10}" + "".join(f"{k:>10}" for k in LABELS))
     for t in LABELS:
         print(f"{t:10}" + "".join(f"{result['table'][t][p]:10}" for p in LABELS))

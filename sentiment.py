@@ -1,8 +1,7 @@
 # sentiment.py
-"""Financial sentiment with FinBERT.
+"""Financial sentiment with a fine-tuned RoBERTa.
 
-The model is FinBERT with its top layers fine-tuned by train_tone.py. It was trained
-on single sentences and short posts, so instead of
+Its top layers were trained on short finance posts by train_tone.py, so instead of
 pushing a whole truncated article through it, each article's headline and
 leading sentences are scored one by one and the class probabilities are
 averaged. That gives a label, a confidence and a net score in [-1, 1].
@@ -17,13 +16,15 @@ LABELS = ("positive", "negative", "neutral")
 
 
 def add_trained_layers(model, path: str) -> int:
-    """Replace FinBERT's top layers with the fine-tuned ones from a file. Returns how many tensors."""
+    """Replace the model's top layers with the fine-tuned ones from a file. Returns how many tensors."""
     from safetensors.torch import load_file
 
     trained = {k: v.float() for k, v in load_file(path).items()}
-    unknown = model.load_state_dict(trained, strict=False).unexpected_keys
-    if not trained or unknown:
-        raise ValueError(f"{path} doesn't fit this model: {unknown[:3] or 'it is empty'}")
+    result = model.load_state_dict(trained, strict=False)
+    # The original has no classifier of its own, so without ours the answers would be random.
+    wrong = result.unexpected_keys + [k for k in result.missing_keys if k.startswith("classifier.")]
+    if not trained or wrong:
+        raise ValueError(f"{path} doesn't fit this model: {wrong[:3] or 'it is empty'}")
     return len(trained)
 
 
@@ -31,14 +32,21 @@ def add_trained_layers(model, path: str) -> int:
 def load_sentiment_model(model_name: str = config.SENTIMENT_MODEL):
     import torch
     from transformers import AutoModelForSequenceClassification, AutoTokenizer
+    from transformers.utils import logging
 
     print(f"Loading sentiment model: {model_name} ...")
-    tuned = model_name == config.FINBERT and config.SENTIMENT_LAYERS != "none"
-    revision = {"revision": config.FINBERT_REVISION} if tuned else {}
-    tokenizer = AutoTokenizer.from_pretrained(model_name, **revision)
-    model = AutoModelForSequenceClassification.from_pretrained(model_name, **revision)
-    if tuned:
-        print(f"Added {add_trained_layers(model, config.SENTIMENT_LAYERS)} fine-tuned tensors.")
+    if model_name == config.TONE_BASE:
+        tokenizer = AutoTokenizer.from_pretrained(model_name, revision=config.TONE_REVISION)
+        level = logging.get_verbosity()
+        logging.set_verbosity_error()  # it warns about the missing classifier, which is added next
+        model = AutoModelForSequenceClassification.from_pretrained(
+            model_name, revision=config.TONE_REVISION, id2label=dict(enumerate(config.TONE_LABELS)),
+            label2id={label: i for i, label in enumerate(config.TONE_LABELS)})
+        logging.set_verbosity(level)
+        print(f"Added {add_trained_layers(model, config.TONE_LAYERS)} fine-tuned tensors.")
+    else:
+        tokenizer = AutoTokenizer.from_pretrained(model_name)
+        model = AutoModelForSequenceClassification.from_pretrained(model_name)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     model.to(device).eval()
     id2label = {i: l.lower() for i, l in model.config.id2label.items()}
@@ -94,7 +102,7 @@ _CUT_OFF = re.compile(r"\u2026|\.\.\.|\b(jan|feb|mar|apr|jun|jul|aug|sept?|oct|n
 # Funds and traders that gain when a share falls: their good news is bad news.
 _BETS_AGAINST = re.compile(r"\b(inverse|short[- ]sellers?|short(?=[^.]*\bETFs?\b))\b", re.I)
 
-# FinBERT tends to read "rose to a high" as good news even when the thing rising is bad.
+# Tone models tend to read "rose to a high" as good news even when the thing rising is bad.
 _BAD_WHEN_UP = re.compile(r"\b(inflation|cpi|pce|consumer prices|unemployment|jobless|layoffs|job cuts|"
                           r"defaults?|bad loans|npas?|deficit|net loss|losses)\b", re.I)
 _UP = re.compile(r"\b(rose|rises?|rising|risen|jump\w*|climb\w*|surg\w*|soar\w*|accelerat\w*|increas\w*|"

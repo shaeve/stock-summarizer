@@ -4,10 +4,12 @@
 This file is the page itself. Styles, HTML pieces and charts are in ui.py.
 """
 import json
+import sys
 
 import pandas as pd
 import streamlit as st
 
+sys.modules.pop("refresh", None)  # so that an update to refresh.py itself counts too
 import refresh
 
 if refresh.forget_old_modules():  # the code was updated while the server was running
@@ -270,8 +272,7 @@ with tabs[3]:
 with tabs[4]:
     show_guide()
 
-tuned = config.SENTIMENT_MODEL == config.FINBERT and config.SENTIMENT_LAYERS != "none"
-tone_model = config.SENTIMENT_MODEL + (" with fine-tuned top layers" if tuned else "")
+tone_model = config.SENTIMENT_MODEL + (" fine-tuned on finance posts" if config.SENTIMENT_MODEL == config.TONE_BASE else "")
 st.html(f'<footer class="sn-foot">Summaries by {config.SUMMARIZER_MODEL}, tone by {tone_model}. News from '
         'publishers\' RSS feeds and the <a href="https://www.gdeltproject.org/" target="_blank" rel="noopener">GDELT Project'
         "</a>. Articles belong to their publishers. Not financial advice.</footer>")

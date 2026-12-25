@@ -1,5 +1,6 @@
 """Runs the real Streamlit page without a browser, with the models stubbed out."""
 import os
+import sys
 
 import pytest
 from streamlit.testing.v1 import AppTest
@@ -19,7 +20,7 @@ def app(monkeypatch, tmp_path):
     import streamlit as st
 
     st.cache_resource.clear()
-    monkeypatch.setattr(refresh, "_loaded", refresh.version())  # keep the stubbed modules below
+    monkeypatch.setattr(sys, "stockn_version", refresh.version(), raising=False)  # keep the stubbed modules below
     monkeypatch.setattr(save_output.config, "OUTPUT_DIR", str(tmp_path))
     monkeypatch.setattr(summarizer, "load_summarizer", lambda: None)
     monkeypatch.setattr(sentiment, "load_sentiment_model", lambda: None)

@@ -28,7 +28,7 @@ what was corrected.
    - 3.7 Encoder, decoder, encoder-decoder
    - 3.8 Pre-training, fine-tuning and transfer learning
    - 3.9 BART
-   - 3.10 BERT and FinBERT
+   - 3.10 BERT, FinBERT and RoBERTa
    - 3.11 How text is generated: greedy and beam search
    - 3.12 Quantisation: making a model smaller
 4. [Architecture: the whole pipeline](#4-architecture-the-whole-pipeline)
@@ -62,15 +62,15 @@ the clearest good and bad facts side by side, and quality checks on the summarie
    download each full page.
 2. **Filter** out junk: page boilerplate, notices, crypto, celebrity news, duplicates.
 3. **Summarise** each article with **BART**, a transformer that writes new sentences.
-4. **Score sentiment** of each article with **FinBERT**, a BERT model trained on financial text,
-   which I fine-tuned further (72.5% to 86.3% accuracy).
+4. **Score sentiment** of each article with **RoBERTa**, a transformer that I fine-tuned
+   on finance posts (89.6% accuracy; the first version, a ready-made FinBERT, scored 72.5%).
 5. **Combine** the sentiment scores into a market mood and a per-sector breakdown.
 6. **Evaluate** each summary (ROUGE overlap, whether its numbers are real, how much it rewrites).
 7. **Save** the report (Markdown and JSON) and show it in a **Streamlit** web app or the terminal.
    The web page goes from the big picture to the detail: Market, Sectors, then **Before you decide**
    (the clearest facts on both sides and what to check), then the stories.
 
-**Tech stack:** Python, PyTorch, Hugging Face Transformers (BART, FinBERT), CTranslate2,
+**Tech stack:** Python, PyTorch, Hugging Face Transformers (BART, RoBERTa), CTranslate2,
 BeautifulSoup (scraping), rouge-score (evaluation), Streamlit and Altair (web app and charts), pytest (tests),
 Streamlit Community Cloud (hosting).
 
@@ -79,8 +79,8 @@ Streamlit Community Cloud (hosting).
 > "I built a pipeline that turns the day's financial news into a briefing. It pulls
 > articles from news feeds, scrapes the full text in parallel, filters out off-topic
 > and duplicate stories with rule-based checks, then uses two transformer models:
-> BART writes an abstractive summary of each article, and FinBERT scores the
-> sentiment sentence by sentence. I aggregate FinBERT's probabilities into a
+> BART writes an abstractive summary of each article, and a RoBERTa model I fine-tuned scores the
+> sentiment sentence by sentence. I aggregate its probabilities into a
 > confidence-weighted market tone and a sector breakdown. Because live news has no
 > reference summaries, I evaluate with ROUGE against the source plus a check that
 > flags any number in a summary that isn't in the article, and I have a separate
@@ -109,7 +109,7 @@ wants three things quickly:
 2. **How does the news feel?** Is coverage mostly good or bad, and for which sectors?
 3. **Can I trust it?** Some way to know the summary didn't invent facts.
 
-The project answers (1) with BART, (2) with FinBERT plus aggregation logic, and
+The project answers (1) with BART, (2) with a fine-tuned RoBERTa plus aggregation logic, and
 (3) with the evaluation checks, especially the number-faithfulness check.
 
 ---
@@ -178,11 +178,12 @@ Rough rule: **1 token ≈ 0.75 English words**, so 1024 tokens ≈ 700-750 words
 Why tokens matter in this project:
 
 - BART can read at most **1024 tokens**. Longer input must be **truncated**.
-- FinBERT can read at most **512 tokens**; the project uses 128 per sentence, which is plenty.
+- RoBERTa can read at most **512 tokens**; the project uses 128 per sentence, which is plenty.
 - Summary length limits (`max_length`, `min_length`) are counted in **tokens**, not words.
 
 Special tokens: BERT adds `[CLS]` at the start and `[SEP]` at the end; BART uses
-`<s>` and `</s>`. The `[CLS]` token's output is what BERT uses for classification.
+`<s>` and `</s>`. The `[CLS]` token's output is what BERT uses for classification. RoBERTa
+uses `<s>` in the same way, and splits words with BPE like BART.
 
 ### 3.4 Embeddings
 
@@ -214,7 +215,7 @@ probabilities we use **softmax**:
 softmax(z_i) = e^(z_i) / Σ_j e^(z_j)
 ```
 
-Worked example. FinBERT outputs logits for (positive, negative, neutral):
+Worked example. Suppose the tone model outputs logits for (positive, negative, neutral):
 
 ```
 logits = [2.0, -1.0, 0.5]
@@ -230,7 +231,7 @@ probabilities instead of only the winning label, which is what makes the
 **Training vs. inference.** *Training* adjusts weights using a loss function
 (cross-entropy for both BART and BERT) and an optimiser (Adam/AdamW) via
 backpropagation. *Inference* just runs inputs forward through fixed weights. The app itself
-only does inference. BART is used as its authors trained it. FinBERT was **trained further for this project**
+only does inference. BART is used as its authors trained it. RoBERTa's top layers were **trained for this project**
 (section 7.6): that's fine-tuning, a form of transfer learning (3.8).
 
 ### 3.6 The Transformer and self-attention
@@ -282,7 +283,7 @@ token limits.
 
 | Type | What it does | Attention | Examples | Good for |
 |---|---|---|---|---|
-| **Encoder-only** | Reads the whole input and produces contextual vectors | Bidirectional: each token sees left and right | BERT, FinBERT | Classification, tagging |
+| **Encoder-only** | Reads the whole input and produces contextual vectors | Bidirectional: each token sees left and right | BERT, RoBERTa, FinBERT | Classification, tagging |
 | **Decoder-only** | Generates text one token at a time | Causal: each token sees only earlier tokens | GPT | Free text generation |
 | **Encoder-decoder** (seq2seq) | Encoder reads the input; decoder writes the output while attending to the encoder | Encoder bidirectional; decoder causal + **cross-attention** to encoder | BART, T5, PEGASUS | Summarisation, translation |
 
@@ -291,7 +292,7 @@ queries attend to the encoder's outputs for the article, so it can "look back" a
 the article while writing.
 
 That's why the project uses **BART (encoder-decoder) for summarising** (input text →
-output text) and **FinBERT (encoder-only) for sentiment** (input text → one label).
+output text) and **RoBERTa (encoder-only) for sentiment** (input text → one label).
 
 ### 3.8 Pre-training, fine-tuning and transfer learning
 
@@ -304,18 +305,17 @@ Instead:
 3. **Transfer learning:** reuse the result. Knowledge of language from step 1
    transfers to the task in step 2.
 
-This project starts from two models that are *already* fine-tuned:
+This project starts from two published models:
 
-- `facebook/bart-large-cnn`: BART pre-trained, then fine-tuned on **CNN/DailyMail**
-  (about 287,000 news articles paired with human-written bullet-point highlights).
-- `ProsusAI/finbert`: BERT, further pre-trained on financial news text, then
-  fine-tuned on the **Financial PhraseBank** (a few thousand financial-news sentences
-  labelled positive/negative/neutral by finance-literate annotators).
+- `facebook/bart-large-cnn`: BART pre-trained, then fine-tuned by its authors on **CNN/DailyMail**
+  (about 287,000 news articles paired with human-written bullet-point highlights). It is used as it is.
+- `FacebookAI/roberta-base`: RoBERTa, pre-trained only. It understands English but has never been taught to judge tone.
 
-**What did this project train itself?** FinBERT's top 4 layers, on 8,320 more labelled posts. Accuracy on unseen posts
-went from 72.5% to 86.3%. Section 7.6 tells the whole story. BART was not trained further.
+**What did this project train itself?** RoBERTa's top 6 layers and a new classifier, on 8,320 labelled finance posts. It
+scores 89.6% on unseen posts. The project began with a ready-made FinBERT (72.5%), then a fine-tuned FinBERT (86.3%).
+Section 7.6 tells the whole story.
 
-**Why freeze the lower layers?** Lower layers learn general language (words, grammar, finance vocabulary) and higher layers
+**Why freeze the lower layers?** Lower layers learn general language (words, grammar) and higher layers
 learn the task. With a few thousand examples, retraining everything is slow and risks **overfitting** (memorising the
 examples) and **catastrophic forgetting** (losing what it knew). Freezing also saves work: the frozen part gives the
 same output every time, so it runs once and the result is reused in every round.
@@ -349,7 +349,7 @@ number (4 bytes). Free hosts give an app about 2.7 GB for everything, so the pro
 convert it back. Running it takes about 0.7 GB instead of 2.3 GB, and the benchmark
 scores stay the same within noise (section 10). See `convert_model.py` in section 5.
 
-### 3.10 BERT and FinBERT
+### 3.10 BERT, FinBERT and RoBERTa
 
 **BERT** (Devlin et al., 2018, Google) = **B**idirectional **E**ncoder
 **R**epresentations from **T**ransformers. Encoder-only. BERT-base has 12 layers,
@@ -371,16 +371,21 @@ vector and outputs one logit per class.
 2. Fine-tuned on the Financial PhraseBank for 3-class sentiment: **positive,
    negative, neutral**.
 
-Why FinBERT instead of a general sentiment model? General models learned sentiment
-from movie or product reviews. In finance, "the company **cut** costs" is often
-positive, "volatility" or "liability" aren't necessarily negative, and "beat
-estimates" is positive. A general model gets many of these wrong. Also, general
-models usually only have positive/negative, while most financial news is neutral
-and factual, so a neutral class matters.
+FinBERT was this project's first tone model. A finance model is a sensible start because "the company **cut** costs" is
+often positive and "beat estimates" is always good, which a model trained on film reviews wouldn't know.
 
-3. **For this project:** its top 4 layers were fine-tuned again on finance posts (section 7.6).
+**RoBERTa** (`FacebookAI/roberta-base`, Liu et al. 2019) is the tone model now. It has BERT's design, about 125 million
+parameters including a larger vocabulary, but better training:
 
-**Important design consequence:** FinBERT was trained on **single sentences**. So
+1. About ten times more text (160 GB instead of 16 GB), including web pages and news.
+2. New random masks each time a sentence is seen, instead of the same ones.
+3. No next-sentence task, and larger batches.
+
+**Why does it beat FinBERT here?** Both were fine-tuned on the same 8,320 posts. RoBERTa's better general English mattered
+more than FinBERT's early start in finance, because the finance part could be learned from the posts. That is the likely
+reason. What was measured is only that it scores 3.3 points higher.
+
+**Important design consequence:** the model was trained on **short posts**, about a sentence each. So
 the project scores each sentence separately and averages, instead of feeding a
 whole article (section 5, `sentiment.py`).
 
@@ -467,7 +472,7 @@ ordinary processors.
                                    │ ~8-12 clean market articles
                     ┌──────────────┴───────────────┐
                     ▼                              ▼
-  summarizer.py  BART-large-CNN               FinBERT          sentiment.py
+  summarizer.py  BART-large-CNN               RoBERTa          sentiment.py
                  beam search, 1 summary       per-sentence probs, headline ×2,
                  per article (+ fallback)     averaged → label, confidence, score
                     │                              │
@@ -516,14 +521,14 @@ Every tunable value lives here, and most can be overridden by environment variab
 | `CPU_THREADS` | up to 4 | Processor threads BART may use |
 | `MAX_STORIES` | 12 | Stories summarised per report; sets the run time |
 | `MAX_AGE_DAYS` | 4 | Ignore RSS stories older than this |
-| `SENTIMENT_MODEL` | `ProsusAI/finbert` | |
+| `SENTIMENT_MODEL` | `FacebookAI/roberta-base` | With this project's fine-tuned layers |
 | `DEFAULT_NUM_ARTICLES` | 30 | Fetch more than needed, since filtering removes many |
 | `SCRAPE_TIMEOUT_S` | 6 | Don't wait forever for a slow site |
 | `SCRAPE_WORKERS` | 8 | Number of parallel download threads |
 | `MAX_ARTICLE_CHARS` | 4000 | ≈ 700 words ≈ BART's 1024-token window |
 | `SUMMARY_MAX_TOKENS` / `MIN` | 142 / 30 | BART-CNN's tuned range |
 | `NUM_BEAMS` | 4 | Beam search width |
-| `SENTIMENT_MAX_SENTENCES` | 10 | FinBERT reads the headline + first 10 sentences |
+| `SENTIMENT_MAX_SENTENCES` | 10 | The tone model reads the headline + first 10 sentences |
 | `OUTPUT_DIR` | `outputs` | Where reports are saved |
 
 `get_api_key()` finds the NewsAPI key: first from Streamlit secrets (only if
@@ -613,7 +618,7 @@ fields without changing the originals.
 ### `preprocess.py`: cleaning and filtering
 
 This is the rule-based "data quality" layer. **Garbage in, garbage out:** if a
-celebrity story gets through, FinBERT will happily score it and distort the market
+celebrity story gets through, the tone model will happily score it and distort the market
 mood. Filtering is as important as the models.
 
 **Keyword lists:**
@@ -780,16 +785,17 @@ order**, and reports progress for the app's progress bar. "One per input" is
 deliberate: the old version skipped failures, which misaligned summaries with
 their articles (section 9).
 
-### `sentiment.py`: FinBERT scores
+### `sentiment.py`: tone scores
 
 **`load_sentiment_model()`**: same lazy, cached loading pattern, with
 `AutoModelForSequenceClassification`. It also reads `model.config.id2label`
-(for FinBERT: 0 → positive, 1 → negative, 2 → neutral) so labels are never
+(here: 0 → negative, 1 → positive, 2 → neutral; FinBERT uses another order) so labels are never
 hard-coded by index.
 
-**`add_trained_layers(model, path)`** lays the fine-tuned layers from `model/finbert_top_layers.safetensors` over the
-original FinBERT. It refuses a file that doesn't fit. `FINBERT_REVISION` in `config.py` fixes the exact version of
-the original, because the new layers only work with the lower layers they were trained on.
+**`add_trained_layers(model, path)`** lays the fine-tuned layers from `model/roberta_top_layers.safetensors` over the
+original RoBERTa. It refuses a file that doesn't fit or has no classifier, because then the answers would be random.
+`TONE_REVISION` in `config.py` fixes the exact version of the original, because the new layers only work with the lower
+layers they were trained on.
 
 **`score_sentences(sentences, batch_size=16)`**:
 
@@ -829,7 +835,7 @@ With no sentences it returns NEUTRAL with score 0.
 
 **Why sentence-level instead of the whole article?**
 
-- FinBERT was trained on single sentences, so that's where it's most accurate.
+- The model was trained on short posts, so short texts are where it's most accurate.
 - BERT's 512-token limit would cut long articles anyway.
 - Averaging probabilities shows **how strongly** and **how consistently** an article
   leans. An article with one negative sentence among nine neutral ones comes out
@@ -871,7 +877,7 @@ be the wrong description.
 
 **Why average the scores instead of counting labels?** The original version counted
 labels, so a 51%-positive article counted the same as a 99%-positive one. Using
-`P(pos) − P(neg)` weights each story by FinBERT's confidence.
+`P(pos) − P(neg)` weights each story by the model's confidence.
 
 **`generate_market_insight(articles, sentiments)`** returns:
 
@@ -897,7 +903,7 @@ labels, so a 51%-positive article counted the same as a 99%-positive one. Using
 - **Only sentences that make sense alone** (`quotable` in `sentiment.py`): 7 to 45 words, not cut off, not a repeat of the
   headline, and not starting with a number or words like "He" or "This". Sentences about funds that bet against a share are
   skipped, because their gains are bad news for it. If the best one fails, the next-best is used.
-- **A guard for "up is bad" measures.** In a live test, FinBERT called rising inflation good news. A sentence about
+- **A guard for "up is bad" measures.** In a live test, the first model (FinBERT) called rising inflation good news. A sentence about
   inflation, unemployment, layoffs, losses or bad loans is now left out of the good side if it says they rose, and out
   of the bad side if it says they fell. The guard only affects which sentences are quoted. The tone scores still
   contain the mistake, and other misreadings are possible, so the box tells readers to open the story.
@@ -1030,7 +1036,7 @@ somewhere that survives reruns.
 **Caching:**
 
 - `@st.cache_resource` on `load_models()`: for objects that should exist **once per
-  server process** and be shared (models, database connections). BART and FinBERT
+  server process** and be shared (models, database connections). BART and RoBERTa
   load once, not on every click.
 - **`ReportStore`** (in `web_helpers.py`, also held in `cache_resource`): finished reports,
   keyed by the settings and shared by all visitors for 15 minutes, so repeating a request
@@ -1110,7 +1116,7 @@ nothing, and a smaller one gives different scores.
 
 ### `benchmark_tone.py`: tone accuracy
 
-Downloads 2,388 finance posts labelled by people (217 KB), asks FinBERT for a label for each, and compares the two.
+Downloads 2,388 finance posts labelled by people (217 KB), asks the model for a label for each, and compares the two.
 `report()` works out accuracy, precision, recall, F1 and the confusion matrix, written by hand instead of using a
 library, so you can explain each one. `accuracy_range()` adds a 95% bootstrap range. Results are in section 7.6.
 
@@ -1118,10 +1124,14 @@ library, so you can explain each one. `accuracy_range()` adds a 95% bootstrap ra
 
 Streamlit reads `app.py` on every visit but only watches the other files while someone has the page open. After one
 update the live app ran a new `app.py` with an old `config.py` and showed an error. `forget_old_modules()` compares the
-files' times and sizes with the ones it last loaded and, if they changed, drops the old modules and models so the new
+files' times and sizes with the ones it last loaded and, if they changed, drops the old modules so the new
 ones load.
 
-### `train_tone.py`: fine-tuning FinBERT
+`release_models()` empties the caches that hold the old models. A rehearsal showed why it matters: without it, both the old
+and new models stayed in memory, and use rose from 3.5 to 6.2 GB on a Windows laptop. With it, use fell to 1.1 GB before
+the new ones loaded, then settled at 3.7 GB.
+
+### `train_tone.py`: fine-tuning RoBERTa
 
 - `clean_split()` removes repeats and anything resembling a test post, then holds a tenth back.
 - `TopLayers` cuts the model in two. The frozen bottom runs once per post; the top is trained. Before training it checks
@@ -1131,7 +1141,7 @@ ones load.
 
 ### `tests/`: automated tests (pytest)
 
-60 tests, a few seconds, no model downloads or internet needed:
+62 tests, a few seconds, no model downloads or internet needed:
 
 - `test_preprocess.py`: whole-word matching (the "whether"/"transport" cases), crypto
   still blocked, the 2-keyword rule, live false positives (bail story, book list)
@@ -1142,7 +1152,7 @@ ones load.
   quoted, warnings), probability aggregation, number extraction and
   faithfulness, and evaluation alignment.
 - `test_pipeline.py`: the whole pipeline end-to-end with **stubbed models**
-  (`monkeypatch` replaces BART and FinBERT with fake functions), checking that every
+  (`monkeypatch` replaces BART and RoBERTa with fake functions), checking that every
   article gets a title, summary and sentiment and that the report renders.
 - `test_fetch.py`: RSS parsing, mixing and de-duplicating feeds, company-name matching,
   GDELT's wait-and-retry, and which source or fallback is used when.
@@ -1151,7 +1161,7 @@ ones load.
 - `test_ui.py`: web text can't inject HTML or a `javascript:` link, warnings appear, the candles are ranked
   and keep their sentence range, and no file in the main folder contains an emoji.
 - `test_web_helpers.py`: escaping, link checks, excerpts, and the report cache expiring.
-- `test_refresh.py`: changed code is loaded again, and nothing else is touched.
+- `test_refresh.py`: changed code is loaded again, old models are let go, and nothing else is touched.
 - `test_train_tone.py`: no test post, repeat or lookalike gets into the training data.
 - `test_trained_layers.py`: the new layers replace only their part, and a wrong file is refused.
 - `test_benchmark_tone.py`: accuracy, precision, recall and F1 checked against an example worked out by hand.
@@ -1214,7 +1224,7 @@ text:  "Tesla shares rose 8% after record quarterly deliveries of 480,000 units 
 Notice it dropped the middle sentence and shortened the first: compression with
 light rewriting.
 
-**4. Sentiment:** the headline (weight 2) and 3 sentences go through FinBERT; the
+**4. Sentiment:** the headline (weight 2) and 3 sentences go through the tone model; the
 averaged result was **POSITIVE, 69% confidence**.
 
 **5. Sectors:** "tesla", "ev", "deliveries" → **Auto & EV**.
@@ -1345,37 +1355,43 @@ compression = words in summary / words in source
 `benchmark_tone.py` compares the model's label with a human label on 2,388 short finance posts (the validation split of
 `zeroshot/twitter-financial-news-sentiment`, MIT licence). None of them, or near-copies, were used in training.
 
-| Measure | Original FinBERT | Fine-tuned | In plain words |
-|---|---|---|---|
-| Accuracy | 72.5% (70.8% to 74.3%) | **86.3%** (85.1% to 87.7%) | 1,732 right, then 2,062 of 2,388 |
-| Macro F1 | 0.668 | **0.817** | Average of the three F1 scores, so small classes count equally |
-| Good and bad swapped | 2.9% | **1.7%** | 70 posts, then 40: the most serious kind of mistake |
-| Right when over 90% sure | 85.6% | **93.0%** | Its confidence can be trusted more |
-| Always answering "neutral" | 65.6% | 65.6% | What you'd score with no model at all |
+| Measure | 1. Ready-made FinBERT | 2. FinBERT, fine-tuned | 3. RoBERTa, fine-tuned | In plain words |
+|---|---|---|---|---|
+| Accuracy | 72.5% (70.8% to 74.3%) | 86.3% (85.1% to 87.7%) | **89.6%** (88.5% to 90.8%) | 1,732, then 2,062, then 2,140 right |
+| Macro F1 | 0.668 | 0.817 | **0.865** | Average of the three F1 scores, so small classes count equally |
+| Good and bad swapped | 2.9% | 1.7% | **0.8%** | 70 posts, then 40, then 19: the most serious mistake |
+| Right when over 90% sure | 85.6% | 93.0% | **96.9%** | Its confidence can be trusted more |
 
-The new version fixed 418 mistakes and made 88 new ones. The gain is 13.8 points, with a paired bootstrap range of
-12.1 to 15.5, so it isn't luck.
+Always answering "neutral" scores 65.6%, so that's what no model at all would get.
 
-**Label by label, fine-tuned:**
+**Are the gains real?** A paired bootstrap compares two versions post by post:
+
+- Version 3 against version 1: 17.1 points better, range 15.2 to 18.9. It fixed 514 mistakes and made 106 new ones.
+- Version 3 against version 2: 3.3 points better, range 2.0 to 4.7. It fixed 164 and made 86 new ones.
+
+Neither range includes zero, so neither gain is luck.
+
+**The model in the app, label by label:**
 
 | Label | Precision | Recall | F1 | Posts |
 |---|---|---|---|---|
-| Positive | 0.838 | 0.752 | 0.792 | 475 |
-| Negative | 0.731 | 0.767 | 0.748 | 347 |
-| Neutral | 0.901 | 0.919 | 0.910 | 1,566 |
+| Positive | 0.854 | 0.827 | 0.841 | 475 |
+| Negative | 0.840 | 0.816 | 0.827 | 347 |
+| Neutral | 0.920 | 0.935 | 0.927 | 1,566 |
 
-- **Precision** = of everything it called negative, how much really was. It said "negative" 364 times and was right 266
-  times: 266 / 364 = 0.731. Before, it was 264 / 535 = 0.493.
-- **Recall** = of everything that really was negative, how much it found: 266 / 347 = 0.767.
+- **Precision** = of everything it called negative, how much really was. It said "negative" 337 times and was right 283
+  times: 283 / 337 = 0.840. The first version managed 264 / 535 = 0.493.
+- **Recall** = of everything that really was negative, how much it found: 283 / 347 = 0.816.
 - **F1** = 2 x precision x recall / (precision + recall). It is only high when both are.
 
-The **confusion matrix** shows where the mistakes go. Rows are the human label, columns are the model's:
+The **confusion matrix** shows where the mistakes go. Rows are the human label, columns are the model's, and the first
+version's numbers are in brackets:
 
 | | Said negative | Said positive | Said neutral |
 |---|---|---|---|
-| **Really negative** | 266 (was 264) | 12 (12) | 69 (71) |
-| **Really positive** | 28 (58) | 357 (284) | 90 (133) |
-| **Really neutral** | 70 (213) | 57 (169) | 1,439 (1,184) |
+| **Really negative** | 283 (264) | 7 (12) | 57 (71) |
+| **Really positive** | 12 (58) | 393 (284) | 70 (133) |
+| **Really neutral** | 42 (213) | 60 (169) | 1,464 (1,184) |
 
 Most of the gain is in the last row: it stopped seeing good or bad news in plain facts.
 
@@ -1392,41 +1408,44 @@ Most of the gain is in the last row: it stopped seeing good or bad news in plain
    posts became 9,240.
 5. **Split again.** 8,320 posts to train on and 920 held back for choosing the best version. Posts that start alike
    stay on the same side.
-6. **Freeze 8 of 12 layers** and train the top 4, the pooler and the classifier: 29 million of about 110 million weights.
-7. **Train 4 rounds (epochs)** with cross-entropy loss, AdamW, a learning rate of 0.00003 with warm-up, and batches of 32.
-   About 20 minutes on a laptop processor.
+6. **First try, FinBERT's top 4 layers: 86.3%.** Its best held-back score was 86.6% in round 3. More rounds made it worse, so
+   more of the same training wouldn't help.
+7. **Second try, a stronger base model.** RoBERTa's lower 6 layers stayed frozen. The top 6 and a new classifier were
+   trained: about 43 million of 125 million weights. Settings: cross-entropy loss, AdamW, a learning rate of 0.00003 (0.0001
+   for the classifier, which starts from nothing), a warm-up, and batches of 32. About 90 minutes on a laptop processor that
+   was also busy with other work.
 8. **Choose the best round on the held-back posts:**
 
 | Round | Training loss | Held-back accuracy | Held-back macro F1 |
 |---|---|---|---|
-| Before | - | 74.1% | 0.699 |
-| 1 | 0.505 | 84.9% | 0.801 |
-| 2 | 0.332 | 86.2% | 0.815 |
-| **3 (chosen)** | 0.223 | **86.6%** | **0.822** |
-| 4 | 0.152 | 85.8% | 0.812 |
+| 1 | 0.543 | 91.0% | 0.880 |
+| **2 (chosen)** | 0.268 | **92.0%** | **0.892** |
+| 3 | 0.160 | 90.1% | 0.870 |
+| 4 | 0.089 | 90.5% | 0.876 |
+| 5 | 0.047 | 90.0% | 0.871 |
 
-   In round 4 the loss kept falling but the score on unseen posts dropped. That's **overfitting** starting.
+   After round 2 the loss kept falling but the score on unseen posts dropped. That's **overfitting**: it was memorising.
 
-9. **Test on the 2,388 posts, which played no part in any choice:** 86.3%. It's close to the held-back 86.6%, which is
-   a good sign.
-10. **Store only what changed:** one 58 MB file in half precision, instead of the whole 440 MB model. Checked again after
-    saving: still 86.3%.
+9. **Test once on the 2,388 posts:** 89.6%. The held-back 92.0% is a little higher, which is normal: the round was picked
+   because it did well on those 920 posts. The test score is the one to quote.
+10. **Store only what changed:** one 86 MB file in half precision, instead of the whole 500 MB model. GitHub's limit is 100 MB.
+    Tested again through the app's own code: the same 2,388 answers.
 
 **What it doesn't show:**
 
 - The accuracy of the app's **article score**, which averages several sentences and counts the headline twice. That
   needs whole news articles labelled by people.
-- On 317 sentences from saved live reports the two versions disagree on 23%. Reading them, most changes look right (plain facts
-  now neutral), but nobody has labelled them, so that's an impression, not a score.
-- Its scores are more extreme than before, so more stories land near +1 or -1.
+- On 54 real headlines, versions 2 and 3 disagreed on 8. Most of version 3's answers looked better to me, but nobody has
+  labelled them, so that's an impression, not a score.
+- Its scores are often extreme, so many stories land near +1 or -1.
 
-**Licence:** FinBERT is CC BY-NC-SA 4.0, for non-commercial use only. The trained layers are adapted from it, so they carry the
-same licence and credit its authors (`model/README.md`).
+**Licence:** RoBERTa and the training posts both have MIT licences. FinBERT is CC BY-NC-SA 4.0 (non-commercial only), so
+moving away from it removed that restriction.
 
-A real mistake from the live app, with the original FinBERT: it marked "Core inflation accelerated to a three-year high" as **positive,
-65%**. A likely reason is that words like "accelerated" and "high" are good news in most company stories.
-It's a good example to give when asked about the model's limits. The fine-tuned version still gets a similar
-headline wrong ("Inflation Hits 3-Year High"), so the quoting rules stay.
+A real mistake from the live app, with the first version: it marked "Core inflation accelerated to a three-year high" as
+**positive, 65%**. A likely reason is that words like "accelerated" and "high" are good news in most company stories. It's a
+good example to give when asked about the model's limits. The current version calls "Inflation Hits 3-Year High" neutral, but
+only 46% sure, so the quoting rules stay.
 
 ### 7.7 The bootstrap: is the difference real?
 
@@ -1462,7 +1481,7 @@ itself is wrong hasn't been measured either. That would need a set of articles l
 
 ### 7.9 What hasn't been measured
 
-- The accuracy of the app's whole-article tone score. FinBERT itself was tested on labelled posts (section 7.6).
+- The accuracy of the app's whole-article tone score. The model itself was tested on labelled posts (section 7.6).
 - Summary quality on live news, because there are no human-written summaries to compare with.
 - The filter's precision and recall.
 - Whether readers find the briefing useful.
@@ -1488,7 +1507,7 @@ Saying this before you're asked is a strength. It shows you know what your numbe
 | Beam search, no sampling | Summaries must be faithful and repeatable |
 | Token-aware length budget | Long articles get full summaries; short ones don't get padded or cut mid-sentence |
 | Keep failed summaries as a Lead-2 fallback | Keeps lists aligned, and the user still gets something, clearly marked |
-| Sentence-level FinBERT | Matches its training data; no 512-token truncation; shows how strongly an article leans |
+| Sentence-level tone | Matches its training data; no 512-token truncation; shows how strongly an article leans |
 | Headline weight 2 | Headlines carry the story's main point |
 | Net score = P(pos) − P(neg) | Uses confidence; one number per article that can be averaged |
 | "Mixed" mood rule | Averages hide disagreement |
@@ -1581,17 +1600,17 @@ how you prevented it coming back (a test)**.
 **Sample data (10 articles, CPU):**
 
 - All 10 kept by the filter.
-- Mood: **positive**, net tone **+0.39** (6 positive, 2 negative, 2 neutral).
-- Sectors: Technology +0.46 (3 articles), Macro & Policy -0.02 (3), Energy &
-  Commodities +0.66 (2), Banking +0.98 (1), Auto & EV +0.98 (1).
-- Most positive story: HDFC Bank gains. Most negative: Asian markets slide (98% negative).
+- Mood: **positive**, net tone **+0.46** (7 positive, 2 negative, 1 neutral).
+- Sectors: Technology +0.48 (3 articles), Macro & Policy +0.19 (3), Energy &
+  Commodities +0.71 (2), Auto & EV +0.99 (1), Banking +0.95 (1).
+- Most positive story: Tesla shares jump. Most negative: Asian markets slide (96% negative).
 - Summary checks vs. source: ROUGE-1 0.785, ROUGE-2 0.753, ROUGE-L 0.785;
   number faithfulness 100%; novel bigrams 4%; compression 65%.
 - Time: summarise 36.7 s, sentiment 2.9 s, total about 40 s.
 
 These are from full-precision BART. With the 8-bit model the app now uses, the same samples give ROUGE-1/2/L
 0.797 / 0.773 / 0.797, novel bigrams 2% and compression 67%. The mood and sector scores are identical, because
-FinBERT reads the articles, not the summaries.
+The tone model reads the articles, not the summaries.
 
 **The live app on Streamlit's servers (24 December 2026):**
 
@@ -1619,7 +1638,7 @@ The Nvidia run spent 47.6 s finding news, 10.5 s summarising (1.5 s a story) and
 - vs. source: ROUGE-1 0.412, ROUGE-2 0.390, ROUGE-L 0.403; number faithfulness 100%
   (0 flagged); novel bigrams 5.3%; compression 29.5%.
 - Time: summarise 83.6 s, sentiment 4.9 s, total 88.6 s. **BART is the bottleneck**
-  (roughly 4-8 s per article with 4 beams); FinBERT is fast. The 8-bit model has since changed this.
+  (roughly 4-8 s per article with 4 beams); the tone model is fast. The 8-bit model has since changed this.
 
 **Reference-based benchmark (63 CNN/DailyMail test articles, CPU):**
 
@@ -1677,10 +1696,10 @@ Caveats to say out loud:
   articles arrive 24 hours late.
 - Filtering and sector tagging are keyword-based; a cleverly worded off-topic
   article can slip through, and unusual phrasings of real news can be missed.
-- FinBERT gives **article-level** sentiment. An article saying "Apple fell while
+- The app gives **article-level** sentiment. An article saying "Apple fell while
   Microsoft rose" gets one mixed score instead of one per company.
 - Full-precision BART on a CPU is slow (≈ 4-8 s per article). The 8-bit model took about 1.5 s on the live host.
-- FinBERT can take rising numbers as good news, even for inflation (section 7.6).
+- The tone model is unsure about rising numbers that are bad news, such as inflation (section 7.6).
 - The free host sleeps when unused, and forgets past reports when it restarts.
 - Each article is summarised separately; there's no single combined summary
   across all articles.
@@ -1720,10 +1739,10 @@ streamlit run app.py          # web app at http://localhost:8501
 python main.py --mock         # CLI with sample data
 python main.py --topic Nvidia # CLI, one company
 pip install -r requirements-dev.txt
-pytest                        # 60 tests
+pytest                        # 62 tests
 python benchmark.py           # reference-based ROUGE
 python benchmark_tone.py      # tone accuracy against human labels
-python train_tone.py          # fine-tune FinBERT again (about 20 minutes)
+python train_tone.py          # fine-tune RoBERTa again (about 90 minutes)
 ```
 
 The first run downloads about 2 GB of model weights to the Hugging Face cache
@@ -1765,19 +1784,19 @@ The README has the full setup guide, a table of every setting and fixes for comm
 
 **Q: What does your project do?**
 It turns daily stock-market news into a briefing: abstractive summaries with BART,
-sentiment with FinBERT, an aggregated market mood with a sector breakdown, and
+sentiment with a fine-tuned RoBERTa, an aggregated market mood with a sector breakdown, and
 quality checks on the summaries. It is live as a web app and also runs from the terminal or on a schedule.
 
 **Q: Is this a deep-learning project?**
 Yes. Its core is two transformer neural networks: BART (encoder-decoder, about 400M
-parameters) for generation and FinBERT (BERT encoder, about 110M) for
-classification. I fine-tuned FinBERT's top layers myself, and I control truncation, decoding and how the
+parameters) for generation and RoBERTa (encoder-only, about 125M) for
+classification. I fine-tuned RoBERTa's top layers myself, and I control truncation, decoding and how the
 outputs are combined.
 
 **Q: Did you train anything yourself?**
-Yes. I fine-tuned the top 4 of FinBERT's 12 layers on 8,320 labelled finance posts, which raised accuracy from 72.5% to
-86.3% on 2,388 posts it had never seen. BART is used as published, because training a summariser needs hundreds
-of thousands of examples and a lot of GPU time.
+Yes. I fine-tuned the top 6 of RoBERTa's 12 layers and a new classifier on 8,320 labelled finance posts. It scores 89.6% on
+2,388 posts it had never seen, against 72.5% for the ready-made FinBERT I started with. BART is used as published, because
+training a summariser needs hundreds of thousands of examples and a lot of GPU time.
 
 **Q: Does it predict stock prices or give advice?**
 No. It describes the tone of news coverage. The app shows a disclaimer.
@@ -1798,10 +1817,13 @@ available ready to use. The model name is a config setting, so swapping in anoth
 seq2seq model is a one-line change, and comparing them with `benchmark.py` would be
 a good extension.
 
-**Q: Why FinBERT and not a general sentiment model?**
-Financial language differs: "cut costs" or "beat estimates" are positive, and most
-financial news is neutral. FinBERT is BERT further pre-trained on financial text and
-fine-tuned on the Financial PhraseBank with positive/negative/neutral labels.
+**Q: Why RoBERTa and not FinBERT?**
+I started with FinBERT because it's made for finance. Ready to use, it got 72.5%, and fine-tuned, 86.3%. RoBERTa, trained on
+the same posts, got 89.6%. It learned from about ten times more text than BERT, which FinBERT is built on. It also has an MIT
+licence, while FinBERT is non-commercial.
+
+**Q: Why not a larger model, such as RoBERTa-large?**
+It might score higher, but it's about three times bigger, and the free host only gives about 2.7 GB for everything.
 
 **Q: Explain self-attention.**
 Each token makes a query, key and value vector. The query is dot-producted with all
@@ -1840,7 +1862,7 @@ sure the model is, so I can weight confident articles more and compute a continu
 net score, P(positive) − P(negative).
 
 **Q: Why score sentiment per sentence?**
-FinBERT was trained on single sentences, so that's where it's accurate; it also
+The model was trained on short posts, so short texts are where it's accurate; it also
 avoids the 512-token cut-off and captures mixed articles. I average the sentence
 probabilities, with the headline counted twice.
 
@@ -1941,7 +1963,7 @@ known about BART-CNN and helps factual accuracy.
 ### Sentiment and insight
 
 **Q: How is the market mood calculated?**
-Each article gets a net score P(positive) − P(negative) from FinBERT. The mean score
+Each article gets a net score P(positive) − P(negative) from the tone model. The mean score
 decides the mood (≥ 0.25 positive, ≥ 0.08 cautiously positive, and the mirror for
 negative), unless at least 30% of articles are positive *and* at least 30% negative,
 which is "mixed".
@@ -1955,29 +1977,34 @@ Whole-word keyword lists for 7 sectors. A sector is only described as upbeat or 
 if it has at least 2 articles and its mean score is at least ±0.2.
 
 **Q: How accurate is your sentiment model?**
-86.3% on 2,388 finance posts labelled by people, with a macro F1 of 0.817. The original FinBERT got 72.5% and 0.668, and
-always answering "neutral" gets 65.6%. It swaps good and bad in 1.7% of posts.
+89.6% on 2,388 finance posts labelled by people, with a macro F1 of 0.865. The ready-made FinBERT got 72.5% and 0.668, and
+always answering "neutral" gets 65.6%. It swaps good and bad in 0.8% of posts.
 
 **Q: How did you improve it?**
-I looked at the mistakes first: 58% were neutral posts called positive or negative, because FinBERT had learned from formal
-sentences, not short posts. So I fine-tuned its top layers on that kind of text.
+In two steps. I looked at the mistakes first: 58% were neutral posts called positive or negative, because FinBERT had learned
+from formal sentences, not short posts. Fine-tuning its top layers on such posts gave 86.3%. More training only made it
+memorise, so I changed the base model to RoBERTa and trained it on the same posts, which gave 89.6%.
 
 **Q: How do you know the improvement is real?**
 Three things. I removed training posts that also appeared in the test set. I chose the best round on separate held-back
-posts, not on the test. And a paired bootstrap puts the gain between 12.1 and 15.5 points.
+posts, not on the test. And a paired bootstrap puts the total gain between 15.2 and 18.9 points.
 
 **Q: What is data leakage, and did you have any?**
 It's when test examples slip into training, so the score looks better than it is. 53 of the 2,388 test posts were
 in the training file. I compared cleaned-up text to find them and removed near-copies as well.
 
 **Q: Why train only the top layers?**
-The lower ones already know financial English. Freezing them lowers the risk of overfitting and forgetting, and lets the
+The lower ones already understand English. Freezing them lowers the risk of overfitting and forgetting, and lets the
 training run on a laptop: their output is computed once and reused.
 
-**Q: Why stop at three rounds?**
-In the fourth, training loss still fell but the held-back score dropped from 0.822 to 0.812. That's overfitting.
+**Q: Why stop at round two?**
+After it, training loss still fell but the held-back score dropped from 0.892 to 0.870. That's overfitting.
 
-**Q: Is it 86.3% accurate on news articles?**
+**Q: Why is the test score lower than the held-back score?**
+92.0% was the best of five rounds on 920 posts, so it's slightly lucky by design. The 2,388 test posts played no part in that
+choice, so 89.6% is the honest number.
+
+**Q: Is it 89.6% accurate on news articles?**
 I can't claim that. The test uses short posts, and the app averages several sentences of an article. To measure it I'd
 hand-label 100 to 200 whole articles. That's my next step.
 
@@ -2059,11 +2086,11 @@ I'd have to prove it works: collect tone and prices over a long time, test on da
 include trading costs. Without that, a signal would be a guess that looks like a fact.
 
 **Q: How are the good and bad facts chosen?**
-FinBERT scores every sentence. Each story offers its most positive and most negative one, only clear ones count
+The tone model scores every sentence. Each story offers its most positive and most negative one, only clear ones count
 (at least 0.5 either way), and the top three per side are shown. They are quotes, so nothing is made up.
 
 **Q: Can that go wrong?**
-Yes. FinBERT can misread a sentence, for example rising inflation as good news, and a quote loses its context.
+Yes. The model can misread a sentence, for example one about rising inflation, and a quote loses its context.
 That's why each one names its source and story, and the box says what to check.
 
 **Q: Tell me about a bug you found while testing that feature.**
@@ -2126,7 +2153,7 @@ the output is trustworthy.
 | **Beam search** | Decoding that keeps the k best partial outputs at each step |
 | **BERT** | Encoder-only transformer pre-trained with masked language modelling |
 | **Bootstrap** | Resampling your own results many times to see how much an average could vary |
-| **BPE** | Byte-Pair Encoding, BART's subword tokenisation |
+| **BPE** | Byte-Pair Encoding, the subword tokenisation of BART and RoBERTa |
 | **[CLS]** | BERT's special first token; its output is used for classification |
 | **Compression** | Summary length ÷ source length |
 | **Confidence** | Probability of the predicted class |
@@ -2142,7 +2169,7 @@ the output is trustworthy.
 | **Data leakage** | Test examples slipping into the training data, which makes a score look too good |
 | **Domain shift** | When a model meets text unlike what it was trained on |
 | **Fine-tuning** | Further training a pre-trained model on a specific task |
-| **FinBERT** | BERT adapted to financial text for 3-class sentiment |
+| **FinBERT** | BERT adapted to financial text for 3-class sentiment; this project's first tone model |
 | **Financial PhraseBank** | Labelled financial sentences used to train FinBERT |
 | **GIL** | Python's Global Interpreter Lock; released during I/O, so threads help with downloads |
 | **GDELT** | Free index of world news, used here for company searches |
@@ -2160,6 +2187,7 @@ the output is trustworthy.
 | **Precision / recall** | Correct share of output / covered share of reference |
 | **Quantisation** | Storing weights with fewer bits to save memory |
 | **ROUGE** | Overlap-based summarisation metric (ROUGE-1, -2, -L) |
+| **RoBERTa** | BERT's design with better training and more text; this project's tone model, fine-tuned |
 | **RSS** | A list of a site's newest stories, published for programs to read |
 | **Self-attention** | Attention where a sequence attends to itself |
 | **Seq2seq** | Model mapping an input sequence to an output sequence |
@@ -2210,11 +2238,11 @@ The percentage beside a story is how sure the model is of its label. It is **not
 **A walk through the sample report.** Press **Show a sample briefing** under Options and you get these ten
 stories every time, which makes it a safe demo:
 
-- Mood: positive, +0.39, from 6 positive, 2 negative and 2 neutral stories.
-- Sectors: Technology +0.46 and Energy & Commodities +0.66 are upbeat. Macro & Policy is balanced at -0.02.
-- Story 3 is the clearest bad news: "Asian markets slide on weak China PMI", 98% negative. Its candle is a long bar
-  with almost no line, so nearly every sentence agrees.
-- Story 7 is labelled positive, but its line runs from -0.98 to +0.98. It has both kinds of news (oil prices jumped, airline
+- Mood: positive, +0.46, from 7 positive, 2 negative and 1 neutral story.
+- Sectors: Technology +0.48 and Energy & Commodities +0.71 are upbeat. Macro & Policy is close to balanced at +0.19.
+- Story 4 is the clearest bad news: "Asian markets slide on weak China PMI", 96% negative. Its candle is a long bar
+  with a very short line, so nearly every sentence agrees.
+- Story 8 is labelled positive, but its line runs from -1.00 to +1.00. It has both kinds of news (oil prices jumped, airline
   shares fell), so read it before trusting the label.
 
 **For a live demo:** open the app five minutes early and generate the report you plan to show. Asking for the
@@ -2254,15 +2282,15 @@ neutral `#8E9490`. The green and red pass a colour-blindness check.
 
 **For a resume:**
 
-> **StockN: AI stock news briefings** | Python, PyTorch, Hugging Face (BART, FinBERT), CTranslate2, Streamlit, pytest
+> **StockN: AI stock news briefings** | Python, PyTorch, Hugging Face (BART, RoBERTa), CTranslate2, Streamlit, pytest
 >
-> - Built and deployed a web app that turns live market news into a daily briefing, using BART for abstractive summaries and FinBERT sentence scores to set good and bad evidence side by side.
+> - Built and deployed a web app that turns live market news into a daily briefing, using BART for abstractive summaries and RoBERTa sentence scores to set good and bad evidence side by side.
 > - Benchmarked BART on 63 finance-filtered CNN/DailyMail articles: ROUGE-1/2/L of 0.442/0.237/0.330 vs 0.405/0.201/0.269 for a Lead-3 baseline, with 95% bootstrap intervals above zero on all three.
-> - Fine-tuned FinBERT on 8,320 labelled finance posts, raising accuracy from 72.5% to 86.3% and macro F1 from 0.668 to 0.817 on 2,388 held-out posts, after removing train/test leakage.
+> - Fine-tuned RoBERTa on 8,320 labelled finance posts, reaching 89.6% accuracy and 0.865 macro F1 on 2,388 held-out posts, up from 72.5% and 0.668 with a ready-made FinBERT, after removing train/test leakage.
 > - Cut BART's memory from 2.3 GB to 0.7 GB with 8-bit quantisation and no measurable ROUGE loss, fitting the app on a 2.7 GB free host.
 
-**Don't claim** that you trained the models from scratch (you fine-tuned FinBERT's top layers), that it predicts prices, that
-the app's article scores are 86.3% accurate (that figure is for short posts), or that the ROUGE scores are for live news.
+**Don't claim** that you trained the models from scratch (you fine-tuned RoBERTa's top layers), that it predicts prices, that
+the app's article scores are 89.6% accurate (that figure is for short posts), or that the ROUGE scores are for live news.
 
 **A two-minute demo:**
 
@@ -2297,8 +2325,8 @@ the app's article scores are 86.3% accurate (that figure is for short posts), or
 - What is and isn't checked about the articles, and what hasn't been measured (sections 7.8 and 7.9).
 - Five more bug stories (section 9) and more interview questions (section 13).
 - Resume lines and a demo script (section 17).
-- **Fine-tuned FinBERT**: 72.5% to 86.3% accuracy, with the full story in section 7.6.
-- 60 automated tests.
+- **A tone model trained for this project**: 72.5% to 86.3% (FinBERT) to 89.6% (RoBERTa), with the full story in section 7.6.
+- 62 automated tests.
 
 **Timeline**
 
@@ -2306,3 +2334,4 @@ the app's article scores are 86.3% accurate (that figure is for short posts), or
 |---|---|
 | 3 December 2026 | Rebuilt pipeline, tests and the first guide |
 | 25 December 2026 | Benchmark, 8-bit model, new news sources, live deployment, redesign as StockN, fine-tuned FinBERT |
+| 26 December 2026 | Fine-tuned RoBERTa replaces FinBERT |

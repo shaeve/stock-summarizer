@@ -2,7 +2,7 @@
 """The one end-to-end pipeline, shared by the CLI (main.py), the scheduler and
 the Streamlit app, so the three can never drift apart.
 
-fetch -> filter -> BART summaries -> FinBERT sentiment -> insight -> evaluation
+fetch -> filter -> BART summaries -> RoBERTa tone -> insight -> evaluation
 """
 import time
 from datetime import datetime
@@ -65,7 +65,7 @@ def run_pipeline(num_articles: int = config.DEFAULT_NUM_ARTICLES, topic: str | N
     timings["summarize_s"] = time.perf_counter() - t
 
     t = time.perf_counter()
-    step("Scoring sentiment with FinBERT", 0.82)
+    step("Scoring the tone of each story", 0.82)
     sentiments = analyze_all_sentiments(clean)
     timings["sentiment_s"] = time.perf_counter() - t
 
