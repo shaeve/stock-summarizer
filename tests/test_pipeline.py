@@ -19,4 +19,4 @@ def test_pipeline_with_fake_models(monkeypatch):
     assert a["title"] and a["summary"] and a["sentiment"]["label"] == "POSITIVE"
     assert report["insight"]["mood"] == "positive"
     md = generate_daily_summary(report)
-    assert "DAILY STOCK MARKET REPORT" in md and a["title"] in md
+    assert "StockN daily briefing" in md and a["title"] in md

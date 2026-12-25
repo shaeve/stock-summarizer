@@ -1,5 +1,6 @@
 from evaluation import evaluate_all, extract_numbers, number_faithfulness
-from insight import detect_sectors, generate_market_insight
+import sentiment
+from insight import before_you_decide, detect_sectors, generate_market_insight
 from sentiment import aggregate
 
 
@@ -33,6 +34,7 @@ def test_aggregate_uses_probabilities():
             {"positive": 0.1, "negative": 0.1, "neutral": 0.8}]
     r = aggregate(rows, [2.0, 1.0])
     assert r["label"] == "POSITIVE" and 0 < r["score"] < 1
+    assert (r["low"], r["high"]) == (0.0, 0.85)  # least and most positive sentence
 
 
 def test_number_faithfulness():
@@ -47,3 +49,51 @@ def test_evaluate_all_aligned():
     ev = evaluate_all(["Stocks rose 5% today on earnings."] * 2, ["Stocks rose 5%.", "Stocks fell 9%."])
     assert len(ev["per_article"]) == 2
     assert ev["flagged"] == 1 and ev["per_article"][1]["unsupported_numbers"] == ["9"]
+
+
+def _story(score, best, worst, conf=0.9, **extra):
+    fact = lambda v: {"text": f"A sentence that scored exactly {v} here", "score": v}
+    return {"title": "t", "source": "Wire", "scraped": True, "eval": {"unsupported_numbers": []},
+            "sentiment": {"score": score, "confidence": conf, "low": worst, "high": best,
+                          "best": fact(best), "worst": fact(worst)}, **extra}
+
+
+def test_decide_shows_both_sides_and_story_numbers():
+    d = before_you_decide([_story(0.2, 0.9, -0.8), _story(-0.9, 0.1, -0.95)], [])
+    assert [(f["story"], f["score"]) for f in d["good"]] == [(2, 0.9)]  # 0.1 is too weak to count
+    assert [(f["story"], f["score"]) for f in d["bad"]] == [(1, -0.95), (2, -0.8)]
+
+
+def test_decide_lists_what_to_check():
+    arts = [_story(0.2, 0.9, -0.8, conf=0.4), _story(0.8, 0.9, 0.7, scraped=False)]
+    checks = " ".join(before_you_decide(arts, [{"sector": "Auto & EV", "articles": 1, "score": 0.2}])["checks"])
+    assert "Story 2 contains both" in checks and "Story 2 has an uncertain" in checks
+    assert "Story 1 could only be read as a short" in checks and "Auto & EV rests on a single" in checks
+    assert "share price" in checks
+
+
+def test_only_sentences_that_stand_alone_are_quoted(monkeypatch):
+    scores = {"Nvidia profit rises again": 0.99, "Nvidia profit rises again, the company said on Thursday morning.": 0.98,
+              "He also praised the whole team for its very strong year.": 0.97,
+              "Chip sales jumped to a record as orders\u2026": 0.96, "Profit rose.": 0.95,
+              "Data centre sales grew 40% in the latest quarter.": 0.9,
+              "Two suppliers warned of delays to orders next year.": -0.7}
+    monkeypatch.setattr(sentiment, "split_sentences", lambda text: list(scores)[1:])
+    monkeypatch.setattr(sentiment, "score_sentences", lambda ss: [
+        {"positive": max(scores[s], 0), "negative": max(-scores[s], 0), "neutral": 0} for s in ss])
+    r = sentiment.analyze_all_sentiments([{"title": "Nvidia profit rises again", "text": "x"}])[0]
+    assert r["best"]["text"].startswith("Data centre") and r["worst"]["text"].startswith("Two suppliers")
+
+
+def test_rising_inflation_is_never_quoted_as_good_news():
+    from sentiment import quotable
+    assert not quotable("Core PCE inflation rose to a three-year high of 3.4% in November.", "", 1)
+    assert quotable("Core PCE inflation rose to a three-year high of 3.4% in November.", "", -1)
+    assert not quotable("Unemployment fell to its lowest level in ten years, data showed.", "", -1)
+    assert not quotable("A 2x Short NVDA Daily ETF is up more than 40% in the fourth quarter.", "", 1)
+    assert not quotable("20 at $39.51, down more than 70% from its high for the year in May.", "", -1)
+    assert not quotable("The shares reached their low for the year on Dec.", "", -1)
+    assert quotable("IT stocks led the gains on a strong earnings outlook.", "", 1)
+    assert not quotable("It led the gains on a strong earnings outlook.", "", 1)
+    assert quotable("Shares fell in a short trading week before the holiday, traders said.", "", -1)
+    assert quotable("Consumer inflation cooled for a third month in a row, data showed.", "", 1)

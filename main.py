@@ -15,7 +15,7 @@ from save_output import save_report
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description="AI stock news summariser (BART + FinBERT)")
+    p = argparse.ArgumentParser(description="StockN: market news summaries with tone (BART + FinBERT)")
     p.add_argument("--num", type=int, default=config.DEFAULT_NUM_ARTICLES,
                    help="articles to fetch (default %(default)s)")
     p.add_argument("--stories", type=int, default=config.MAX_STORIES,

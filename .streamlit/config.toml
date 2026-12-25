@@ -1,0 +1,19 @@
+# Look of the web app. The rest of the styling is in ui.py.
+[theme]
+base = "dark"
+primaryColor = "#E4E8EA"
+backgroundColor = "#14181B"
+secondaryBackgroundColor = "#1C2226"
+textColor = "#E4E8EA"
+linkColor = "#9DBDE6"
+borderColor = "#39434A"
+baseRadius = "4px"
+baseFontSize = 16
+font = "'IBM Plex Sans':https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap"
+headingFont = "'IBM Plex Sans Condensed':https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Condensed:wght@500;600&display=swap"
+
+[client]
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false

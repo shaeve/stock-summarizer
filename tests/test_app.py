@@ -31,19 +31,34 @@ def app(monkeypatch, tmp_path):
 
 
 def _generate(app):
-    return app.sidebar.button[0].click().run()
+    return app.button[0].click().run()
+
+
+def _html(page):
+    return " ".join(e.proto.body for e in page.get("html"))
 
 
 def test_page_loads_without_a_key(app):
-    assert not app.exception and "Generate report" in app.info[0].value
+    assert not app.exception and "Get the briefing" in _html(app)
+
+
+def test_how_to_use_guide_is_there_before_any_report(app):
+    assert "Know its limits" in _html(app)
 
 
 def test_sample_report(app):
-    app.sidebar.toggle[0].set_value(True)
+    app.toggle[0].set_value(True)
     page = _generate(app)
     assert not page.exception and not page.error
-    assert page.subheader[0].value == "Market mood: positive"
-    assert any(r"\$116" in m.value for m in page.markdown)  # shown as money, not maths
+    assert '<p class="sn-mood">Positive</p>' in _html(page) and "$116" in _html(page)
+    assert "Before you decide" in _html(page)
+
+
+def test_story_filter_keeps_numbers_and_handles_none(app):
+    app.toggle[0].set_value(True)
+    page = _generate(app)
+    page = page.button_group[0].set_value([]).run()
+    assert not page.exception and any("No stories match" in i.value for i in page.info)
 
 
 def test_says_so_when_live_news_is_down(app):
@@ -51,9 +66,9 @@ def test_says_so_when_live_news_is_down(app):
 
 
 def test_unknown_company_shows_no_samples(app):
-    app.sidebar.text_input[0].set_value("Reliance")
+    app.text_input[0].set_value("Reliance")
     page = _generate(app)
-    assert "No recent stories" in page.error[0].value and not page.metric
+    assert "No recent stories" in page.error[0].value and "sn-mood\"" not in _html(page)
 
 
 def test_crash_shows_a_message_not_a_traceback(app, monkeypatch):

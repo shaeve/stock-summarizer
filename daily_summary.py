@@ -2,7 +2,7 @@
 """Render a pipeline report as a readable Markdown daily briefing."""
 from datetime import datetime
 
-from insight import format_insight
+from insight import before_you_decide, format_insight, ranked
 
 
 def _fmt(v, pct=False):
@@ -13,7 +13,7 @@ def _fmt(v, pct=False):
 
 def generate_daily_summary(report: dict) -> str:
     date_str = datetime.fromisoformat(report["generated_at"]).strftime("%B %d, %Y")
-    title = "DAILY STOCK MARKET REPORT"
+    title = "StockN daily briefing"
     if report.get("topic"):
         title += f": {report['topic']}"
     lines = [f"# {title} ({date_str})", "",
@@ -23,8 +23,13 @@ def generate_daily_summary(report: dict) -> str:
         lines.append("No financial articles passed the filters, so no summary could be generated.")
         return "\n".join(lines)
 
-    lines += ["## Market mood", "", format_insight(report["insight"]), "", "## Stories", ""]
-    for i, a in enumerate(report["articles"], 1):
+    lines += ["## Market mood", "", format_insight(report["insight"]), "", "## Before you decide", ""]
+    decide = before_you_decide(report["articles"], report["insight"]["sectors"])
+    for name, side in (("Good news", "good"), ("Bad news", "bad")):
+        lines += [f"{name}:"] + ([f'- "{f["text"]}" ({f["source"]}, story {f["story"]})' for f in decide[side]]
+                                 or ["- Nothing clear in today's stories."]) + [""]
+    lines += ["Check these yourself:"] + [f"- {c}" for c in decide["checks"]] + ["", "## Stories", ""]
+    for i, a in enumerate(ranked(report["articles"]), 1):
         s = a["sentiment"]
         head = a.get("title") or f"Article {i}"
         lines.append(f"### {i}. {head}")

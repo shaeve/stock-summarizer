@@ -1,9 +1,16 @@
-# AI Stock News Summariser: The Complete Guide
+# StockN: The Complete Project Guide
+
+**Live app:** <https://stockn.streamlit.app/>
+**Code:** <https://github.com/shaeve/stock-summarizer>
+
+*Updated 25 December 2026. StockN was called "AI Stock News Summariser" before this version.*
 
 This guide explains the project from the ground up: the problem, the deep-learning
 ideas behind it, every file and function, why each design decision was made, how
 the results are measured, and the questions you are likely to be asked about it.
-Read it in order the first time; later, use the table of contents to jump around.
+Read it in order the first time; later, use the table of contents to jump around. If you
+read the earlier version, start with [section 18](#18-what-changed-since-the-earlier-guide): it lists what is new and
+what was corrected.
 
 ---
 
@@ -23,6 +30,7 @@ Read it in order the first time; later, use the table of contents to jump around
    - 3.9 BART
    - 3.10 BERT and FinBERT
    - 3.11 How text is generated: greedy and beam search
+   - 3.12 Quantisation: making a model smaller
 4. [Architecture: the whole pipeline](#4-architecture-the-whole-pipeline)
 5. [File-by-file, function-by-function](#5-file-by-file-function-by-function)
 6. [Following one article through the pipeline](#6-following-one-article-through-the-pipeline)
@@ -34,6 +42,10 @@ Read it in order the first time; later, use the table of contents to jump around
 12. [Running, testing and deploying](#12-running-testing-and-deploying)
 13. [Question bank: questions you might be asked, with answers](#13-question-bank)
 14. [Glossary](#14-glossary)
+15. [Using the app: a guide for visitors](#15-using-the-app-a-guide-for-visitors)
+16. [The design of the web page](#16-the-design-of-the-web-page)
+17. [Presenting the project](#17-presenting-the-project)
+18. [What changed since the earlier guide](#18-what-changed-since-the-earlier-guide)
 
 ---
 
@@ -42,7 +54,7 @@ Read it in order the first time; later, use the table of contents to jump around
 **What it is:** a system that reads today's stock-market news and gives you a short
 briefing: a summary of each story, the tone of each story (positive, negative,
 neutral), an overall "market mood", which sectors are getting good or bad coverage,
-and quality checks on the summaries.
+the clearest good and bad facts side by side, and quality checks on the summaries.
 
 **How it works, in one line per step:**
 
@@ -54,9 +66,12 @@ and quality checks on the summaries.
 5. **Combine** the sentiment scores into a market mood and a per-sector breakdown.
 6. **Evaluate** each summary (ROUGE overlap, whether its numbers are real, how much it rewrites).
 7. **Save** the report (Markdown and JSON) and show it in a **Streamlit** web app or the terminal.
+   The web page goes from the big picture to the detail: Market, Sectors, then **Before you decide**
+   (the clearest facts on both sides and what to check), then the stories.
 
 **Tech stack:** Python, PyTorch, Hugging Face Transformers (BART, FinBERT), CTranslate2,
-BeautifulSoup (scraping), rouge-score (evaluation), Streamlit (web app), pytest (tests).
+BeautifulSoup (scraping), rouge-score (evaluation), Streamlit and Altair (web app and charts), pytest (tests),
+Streamlit Community Cloud (hosting).
 
 **The 30-second pitch you can say out loud:**
 
@@ -69,11 +84,16 @@ BeautifulSoup (scraping), rouge-score (evaluation), Streamlit (web app), pytest 
 > reference summaries, I evaluate with ROUGE against the source plus a check that
 > flags any number in a summary that isn't in the article, and I have a separate
 > benchmark against human-written summaries, where BART scored ROUGE-1 0.442 versus
-> 0.405 for a first-three-sentences baseline on 63 articles. It runs as a CLI, a
-> scheduler, and a cached Streamlit app."
+> 0.405 for a first-three-sentences baseline on 63 articles. To put it online for
+> free I shrank BART to 8 bits, which cut its memory by about 70% with no measurable
+> loss in ROUGE. It's live as a Streamlit app called StockN."
 
 **What it is NOT:** it does not predict prices and does not give buy/sell advice. It
 describes the *tone of news coverage*. Say this clearly if asked.
+
+**How it helps with a decision:** it does the first part of the research. It tells you what happened, puts the
+evidence for and against side by side, and says how far to trust this particular report. The price, the
+valuation, your own risk and the decision itself stay with you.
 
 ---
 
@@ -390,6 +410,33 @@ The generation settings used in `summarizer.py`:
 These match the values `bart-large-cnn` was tuned with, so the model behaves as
 intended.
 
+### 3.12 Quantisation: making a model smaller
+
+A model is a long list of numbers (its **weights**). BART has about 400 million. Normally each is stored
+as a 32-bit decimal number, which takes 4 bytes:
+
+```
+400 million weights x 4 bytes = about 1.6 GB on disk (2.3 GB of memory while running)
+400 million weights x 1 byte  = about 0.4 GB on disk (0.7 GB of memory while running)
+```
+
+**Quantisation** stores each weight as an 8-bit whole number from -127 to 127, plus a scale for each group
+of weights that says how to turn it back into a decimal. A small example:
+
+```
+weights:            0.50   -0.25    0.10
+scale:              0.50 / 127 = 0.00394
+stored as 8-bit:    127    -64      25
+turned back:        0.50   -0.252   0.098
+```
+
+The values come back slightly wrong. A big network usually tolerates that, because millions of tiny
+errors in both directions mostly cancel out. "Usually" isn't proof, so the project measured it: the 8-bit
+and full-precision models score the same on the benchmark within noise (section 10).
+
+**CTranslate2** is the engine that runs the 8-bit model. It is written in C++ for running transformers on
+ordinary processors.
+
 ---
 
 ## 4. Architecture: the whole pipeline
@@ -434,10 +481,10 @@ intended.
             ┌──────────────────────┼─────────────────────────┐
             ▼                      ▼                         ▼
    daily_summary.py        save_output.py               app.py (Streamlit)
-   Markdown briefing       outputs/<time>.md + .json    tabs: Briefing, Quality,
-            │                      │                    Filter log, History
+   Markdown briefing       outputs/<time>.md + .json    tabs: Briefing, Summary check,
+            │                      │                    Left out, Past reports, How to use
             ▼                      ▼
-   main.py (CLI)           scheduler.py (repeats main.py every N hours)
+   main.py (CLI)           scheduler.py (repeats main.py)      ui.py: styles, pieces, charts
 ```
 
 **Key architectural idea:** there is exactly **one pipeline** (`pipeline.py`).
@@ -445,9 +492,9 @@ The CLI, the scheduler and the web app all call it, so they can never disagree.
 (Before the refactor, `app.py` had its own copy of the model code.)
 
 **The data unit is a dict per article.** It starts with
-`{title, source, url, published_at, text, scraped, mock}` and the pipeline adds
+`{title, source, url, published_at, text, scraped, mock, via}` and the pipeline adds
 `summary, summary_method, sentiment, sectors, eval`. Keeping the headline and link
-attached is what lets the UI show clickable story cards.
+attached is what lets the UI show clickable headlines.
 
 ---
 
@@ -667,7 +714,7 @@ single words ("fed", "rates", "inflation"), but rarely the same 3-word sequences
 
 `stats` counts each reason, e.g.
 `{"fetched": 30, "junk": 1, "too_short": 0, "off_topic": 3, "not_financial": 14, "duplicate": 0, "kept": 12}`.
-The app's **Filter log** tab charts it. Cheap checks run before expensive ones, and
+The app's **Left out** tab charts it. Cheap checks run before expensive ones, and
 dedup runs last so it only compares articles that survived.
 
 `preprocess_articles(articles)` is a backward-compatible wrapper that returns only
@@ -753,7 +800,11 @@ P(class) = Σ (weight_i × P_i(class)) / Σ weight_i
 label      = class with the highest averaged probability
 confidence = that highest probability
 score      = P(positive) − P(negative)        # net tone, from −1 to +1
+low, high  = the lowest and highest score of any single sentence
 ```
+
+`low` and `high` are what the web page draws as the thin line of each **tone candle** (section 16). They show
+when an average hides disagreement: a story can average +0.2 and still contain a strongly negative sentence.
 
 With no sentences it returns NEUTRAL with score 0.
 
@@ -765,6 +816,8 @@ With no sentences it returns NEUTRAL with score 0.
    article where its sentences start, how many there are and their weights (`plan`).
 3. Score the whole list in batches (efficient), then slice the results back per article.
 4. Aggregate each slice.
+5. Keep each article's most positive and most negative quotable sentence (`best` and `worst`).
+   "Before you decide" quotes these.
 
 **Why sentence-level instead of the whole article?**
 
@@ -826,6 +879,34 @@ labels, so a 51%-positive article counted the same as a 99%-positive one. Using
 
 `format_insight(ins)` renders this as plain text for the report.
 
+**`before_you_decide(articles, sectors)`** turns the scores into something you can use:
+
+- **Good news / bad news:** each story offers its most positive and most negative sentence. A sentence counts only if
+  its score is at least +0.5 or at most -0.5. The three clearest are shown on each side,
+  at most one per story, so a single article can't fill a side.
+- **Quoted, not rewritten.** The sentences come straight from the articles, not from BART, so there is nothing
+  for a model to make up.
+- **Only sentences that make sense alone** (`quotable` in `sentiment.py`): 7 to 45 words, not cut off, not a repeat of the
+  headline, and not starting with a number or words like "He" or "This". Sentences about funds that bet against a share are
+  skipped, because their gains are bad news for it. If the best one fails, the next-best is used.
+- **A guard for "up is bad" measures.** In a live test, FinBERT called rising inflation good news. A sentence about
+  inflation, unemployment, layoffs, losses or bad loans is now left out of the good side if it says they rose, and out
+  of the bad side if it says they fell. The guard only affects which sentences are quoted. The tone scores still
+  contain the mistake, and other misreadings are possible, so the box tells readers to open the story.
+- **Check these yourself**, worked out by rules:
+
+| Warning | Rule |
+|---|---|
+| Contains both good and bad news | Lowest sentence at most -0.5 **and** highest at least +0.5 |
+| Uncertain label | Confidence under 50% |
+| Summary figure not in the article | The number check found one |
+| Could only be read as a short description | The full page couldn't be fetched |
+| Rests on a single story | A sector with only one article |
+| Not covered here: price, valuation, risk | Always shown |
+
+`ranked(articles)` puts the strongest tone first. A story's place in that order is its number in the chart, the
+facts, the story list and the text report.
+
 ### `evaluation.py`: measuring summary quality
 
 Explained in depth in section 7. The functions:
@@ -885,7 +966,7 @@ The **report dict**:
 ### `daily_summary.py`: the Markdown briefing
 
 `generate_daily_summary(report)` writes a readable report: a title with date and
-topic, the source and article count, the market-mood block, one section per story
+topic, the source and article count, the market-mood block, "Before you decide", one section per story
 (headline, source, date, sentiment with confidence, summary, link), and a "Summary
 quality" section. If no articles survived, it says so instead.
 
@@ -899,7 +980,7 @@ quality" section. If no articles survived, it says so instead.
 - **`save_report(report, markdown)`**: writes `YYYY-MM-DD_HHMMSS.md` and `.json`.
   The timestamp includes the time so several runs per day don't overwrite each other.
 - **`load_history(limit)`**: reads past `.json` files, newest first, and returns
-  small rows (time, topic, source, article count, mood, score) for the History tab.
+  small rows (time, topic, source, article count, mood, score) for the Past reports tab.
   Unreadable files are skipped.
 - `save_summary(text)`: the old plain-text save, kept so older code still works.
 
@@ -952,32 +1033,53 @@ somewhere that survives reruns.
 **`st.session_state`** keeps the last report across reruns. Without it, changing the
 sentiment filter (which triggers a rerun) would make the report vanish.
 
-**Layout:**
+**Layout**, from top to bottom:
 
-- **Sidebar:** topic box, "Articles to fetch" slider (10-60), "Stories to summarise" slider
-  (3-20), "Use sample articles" toggle, Generate button, model names, news credits.
+- **Request form:** one box for a company or sector, an **Options** menu (articles to look through, 10-60; stories to
+  summarise, 3-20; sample articles) and a button. It is an `st.form`, so moving a slider doesn't rerun the
+  page, and pressing Enter in the box sends the request.
 - **Progress bar** driven by the pipeline's `progress` callback.
-- **Briefing tab:** metrics (mood, net tone, counts), the insight sentence and
-  disclaimer, a tone-by-sector table, a filter to show only positive/negative/neutral
-  stories, and one card per story, sorted by how strong its sentiment is. Each card
-  has a clickable headline, a coloured sentiment badge with confidence, source, date,
-  sectors, the summary, a warning if the summary has a number not in the source, and
-  the first 60 words of the original in an expander. Download buttons for `.md` and `.json`.
-- **Summary quality tab:** average ROUGE-1/2/L, number faithfulness, abstractiveness,
-  compression, a per-article table, and run times. It states clearly that ROUGE here
-  is "against the source".
-- **Filter log tab:** bar chart of why articles were dropped.
-- **History tab:** table of past runs and a line chart of net tone over time (live
-  runs only, so sample-data runs don't pollute the trend).
+- **Briefing:** the market's mood, the sector table and the tone chart side by side; then **Before you decide**; then
+  every story with its number, clickable headline, summary, tone, confidence, source, date and sectors, and a
+  warning if a figure isn't in the source. Buttons filter by tone; the numbers don't change when you filter, so
+  they always match the chart. Downloads are at the end (`.md` and `.json`).
+- **Summary check:** each measurement with a plain explanation, a table for every story, and the run times.
+- **Left out:** how many articles were dropped, and why.
+- **Past reports:** a table of earlier reports, and a line chart of net tone. The chart uses whole-market
+  live reports only: joining an Nvidia report and a market report with a line would show a trend that
+  doesn't exist.
+- **How to use:** the visitor guide. It is always there, even before the first report.
+
+`app.py` has one function for each of these (`show_controls`, `show_briefing`, `show_quality`,
+`show_filtered`, `show_history`, `show_guide`), so the end of the file reads like a table of contents.
 
 **Made safe for public visitors** (`web_helpers.py`):
 
-- `md_safe` escapes Markdown symbols in text from the web. Without it, "$116 ... $250" is
+- `html.escape` is applied to every headline, summary and source name before it goes into the page's HTML, so a
+  headline containing `<script>` is shown as text instead of running. A test checks this.
+- `md_safe` escapes Markdown symbols in article text. Without it, "$116 ... $250" is
   drawn as a maths formula, and a headline could plant its own link.
 - `safe_url` allows only `http` and `https` links.
 - `public_report` and `excerpt` show a short extract and a link instead of republishing
   whole articles, which belong to their publishers.
 - If a report fails, visitors see a short message and the details go to the server log.
+
+### `ui.py`: how the page looks
+
+Turns data into HTML and charts. It never fetches or calculates news, so it can be tested without a browser.
+
+| Function | What it makes |
+|---|---|
+| `CSS` | All the styles, including the phone layout |
+| `masthead`, `heading` | The name at the top and the section headings |
+| `market`, `sectors` | The first two columns of the briefing |
+| `decide` | The "Before you decide" box |
+| `story` | One story entry |
+| `steps`, `bullets`, `table` | The how-to steps, tips and explanation tables |
+| `candle_rows` | Prepares the chart's rows |
+| `tone_candles`, `filter_bars`, `trend` | The three charts, made with Altair |
+
+Fonts and base colours are in `.streamlit/config.toml`, which Streamlit reads when it starts.
 
 ### `benchmark.py`: reference-based evaluation
 
@@ -998,25 +1100,35 @@ It does: see section 10 for the scores. Run it with `pip install datasets` then
 `python benchmark.py`. Only 63 test articles pass the keyword rule, so a larger `--n` adds
 nothing, and a smaller one gives different scores.
 
+### `benchmark_tone.py`: tone accuracy
+
+Downloads 2,388 finance posts labelled by people (217 KB), asks FinBERT for a label for each, and compares the two.
+`report()` works out accuracy, precision, recall, F1 and the confusion matrix, written by hand instead of using a
+library, so you can explain each one. `accuracy_range()` adds a 95% bootstrap range. Results are in section 7.6.
+
 ### `tests/`: automated tests (pytest)
 
-37 tests, a few seconds, no model downloads or internet needed:
+51 tests, a few seconds, no model downloads or internet needed:
 
 - `test_preprocess.py`: whole-word matching (the "whether"/"transport" cases), crypto
   still blocked, the 2-keyword rule, live false positives (bail story, book list)
   rejected while a keyword-dense CFO story is kept, HTML entity cleaning, boilerplate
   stripping, near-duplicate removal, and filter stats adding up.
 - `test_insight_eval.py`: positive and mixed moods, empty input, sector whole-word
-  matching ("chairman" ≠ AI), probability aggregation, number extraction and
+  matching ("chairman" ≠ AI), "Before you decide" (both sides shown, weak sentences left out, headlines never
+  quoted, warnings), probability aggregation, number extraction and
   faithfulness, and evaluation alignment.
 - `test_pipeline.py`: the whole pipeline end-to-end with **stubbed models**
   (`monkeypatch` replaces BART and FinBERT with fake functions), checking that every
   article gets a title, summary and sentiment and that the report renders.
 - `test_fetch.py`: RSS parsing, mixing and de-duplicating feeds, company-name matching,
   GDELT's wait-and-retry, and which source or fallback is used when.
-- `test_app.py`: runs the real Streamlit page without a browser: sample report, live news
-  down, unknown company, and a crash showing a friendly message.
+- `test_app.py`: runs the real Streamlit page without a browser: sample report, the how-to guide, the tone
+  filter, live news down, unknown company, and a crash showing a friendly message.
+- `test_ui.py`: web text can't inject HTML or a `javascript:` link, warnings appear, the candles are ranked
+  and keep their sentence range, and no file in the main folder contains an emoji.
 - `test_web_helpers.py`: escaping, link checks, excerpts, and the report cache expiring.
+- `test_benchmark_tone.py`: accuracy, precision, recall and F1 checked against an example worked out by hand.
 - `test_benchmark.py`: the bootstrap range (clear lead, no lead, repeatable) and win counts.
 
 `conftest.py` adds the project folder to Python's import path so tests can
@@ -1034,8 +1146,9 @@ checked with full runs (section 10).
 | `requirements-dev.txt` | Adds `pytest` and `datasets` (for tests and benchmark) |
 | `.env.example` | Template for `.env` (optional NewsAPI key and settings) |
 | `.gitignore` | Keeps `.env`, `secrets.toml`, `outputs/`, `.venv/`, caches out of git |
+| `.streamlit/config.toml` | Theme: dark colours and the font |
 | `.streamlit/secrets.toml` | Optional NewsAPI key for local Streamlit runs (git-ignored) |
-| `README.md` | Setup, usage, deployment |
+| `README.md` | What it is, setup guide, settings, fixes, results, deployment |
 | `howto.txt` | The shortest version of the README |
 
 ---
@@ -1203,12 +1316,90 @@ compression = words in summary / words in source
 
 ### 7.6 Sentiment evaluation
 
-The project does **not** measure FinBERT's accuracy itself (there are no labels
-for live news). FinBERT's accuracy was established by its authors on the Financial
-PhraseBank. What the project adds is a better **use** of the model: sentence-level
-scoring, headline weighting and confidence-weighted aggregation. To evaluate this
-properly you would hand-label a sample of articles and measure accuracy/F1 (future
-work).
+`benchmark_tone.py` compares FinBERT's label with a human label on 2,388 short finance posts (the validation split of
+`zeroshot/twitter-financial-news-sentiment`, MIT licence). FinBERT was fine-tuned on a different dataset, the Financial
+PhraseBank. That matters: testing a model on its own training data gives a score that is too good.
+
+| Measure | Result | In plain words |
+|---|---|---|
+| Accuracy | **72.5%** (95% range 70.8% to 74.3%) | 1,732 of 2,388 labels were right |
+| Always answering "neutral" | 65.6% | What you'd score with no model at all |
+| Macro F1 | **0.668** | Average of the three F1 scores, so the small classes count equally |
+| Good and bad swapped | 2.9% | 70 posts, the most serious kind of mistake |
+
+| Label | Precision | Recall | F1 | Posts |
+|---|---|---|---|---|
+| Positive | 0.611 | 0.598 | 0.604 | 475 |
+| Negative | 0.493 | 0.761 | 0.599 | 347 |
+| Neutral | 0.853 | 0.756 | 0.802 | 1,566 |
+
+- **Precision** = of everything it called negative, how much really was. It said "negative" 535 times and was right 264
+  times: 264 / 535 = 0.493.
+- **Recall** = of everything that really was negative, how much it found: 264 / 347 = 0.761.
+- **F1** = 2 x precision x recall / (precision + recall). It is only high when both are.
+
+The **confusion matrix** shows where the mistakes go. Rows are the human label, columns are FinBERT's:
+
+| | Said negative | Said positive | Said neutral |
+|---|---|---|---|
+| **Really negative** | 264 | 12 | 71 |
+| **Really positive** | 58 | 284 | 133 |
+| **Really neutral** | 213 | 169 | 1,184 |
+
+**How to read it:** accuracy alone flatters the model, because two thirds of the posts are neutral. That's why macro
+F1 and the "always neutral" score are there. FinBERT's biggest habit is seeing tone in neutral posts, especially bad news.
+
+**Why not 97%?** That's what FinBERT's authors report on the part of the Financial PhraseBank where every human
+labeller agreed: the clearest sentences, from the same kind of text it was trained on. These posts are short, informal
+and from a different source, so a lower score is expected.
+
+**What it doesn't show:** the accuracy of the app's article score, which averages several sentences and counts the
+headline twice. That needs whole news articles labelled by people.
+
+A real mistake from the live app: it marked "Core inflation accelerated to a three-year high" as **positive,
+65%**. A likely reason is that words like "accelerated" and "high" are good news in most company stories.
+It's a good example to give when asked about the model's limits.
+
+### 7.7 The bootstrap: is the difference real?
+
+BART's average ROUGE-1 is 0.037 higher than Lead-3's. With only 63 articles, could that be luck? The
+**bootstrap** answers this without any new data:
+
+1. For each article, work out BART's score minus Lead-3's score. That gives 63 differences.
+2. Draw 63 of them at random, **with replacement** (some appear twice, some not at all), and average them.
+3. Repeat many times, so you have thousands of averages.
+4. Sort them and take the middle 95%.
+
+For ROUGE-1 the middle 95% runs from +0.011 to +0.064. Zero isn't inside, so "no difference" doesn't fit the
+data well. It is called **paired** because both systems summarise the same articles, which removes the
+effect of some articles simply being easier.
+
+What it does **not** tell you: whether the result holds for other kinds of text. It only covers the luck of
+which articles of this kind were picked.
+
+### 7.8 How the quality of the fetched articles is checked
+
+| When | Check |
+|---|---|
+| Fetching | Menus, ads and footers are removed; only paragraphs over 60 characters are kept |
+| Fetching | Under 150 characters counts as a failed page, so the headline and description are used |
+| Filtering | Notices and opinion pieces are rejected |
+| Filtering | At least 35 words and 2 sentences |
+| Filtering | 1 crypto word, or 2 different lifestyle words, rejects the article |
+| Filtering | At least 2 market keywords, with one in the headline or 4 or more overall |
+| Filtering | Openings that are 50% or more alike count as the same story |
+
+**What this doesn't check:** whether the news is true, or how reliable the publisher is. How often the filter
+itself is wrong hasn't been measured either. That would need a set of articles labelled by hand.
+
+### 7.9 What hasn't been measured
+
+- The accuracy of the app's whole-article tone score. FinBERT itself was tested on labelled posts (section 7.6).
+- Summary quality on live news, because there are no human-written summaries to compare with.
+- The filter's precision and recall.
+- Whether readers find the briefing useful.
+
+Saying this before you're asked is a strength. It shows you know what your numbers cover.
 
 ---
 
@@ -1237,7 +1428,15 @@ work).
 | One `pipeline.py` | CLI, scheduler and app can't drift apart; easy to test |
 | Dicts with title/url | The UI can link to the source and users can verify |
 | Save JSON as well as Markdown | Machine-readable history for the trend chart |
-| `cache_resource` for models, `cache_data(ttl=900)` for news | Different lifetimes: models forever, news for 15 minutes (saves API quota) |
+| Models cached for as long as the server runs, reports for 15 minutes | News gets old, models don't |
+| One report built at a time (a lock) | Two BART runs at once could use up a small host's memory and processor |
+| 8-bit BART through CTranslate2 | Fits a 2.7 GB host; no measurable loss in ROUGE |
+| RSS and GDELT instead of NewsAPI online | NewsAPI's free plan doesn't allow deployed apps |
+| Short extracts and links, not whole articles | The articles belong to their publishers |
+| Market, Sectors, evidence, then stories | Readers get the answer first and the detail after |
+| Quote facts instead of generating advice | A quote can be checked; generated advice could be wrong and harmful |
+| Always show both sides | People tend to look for news that agrees with them |
+| Page styling kept in `ui.py` | The look can change without touching the logic, and it can be tested |
 | Secrets in `.env` / `secrets.toml`, git-ignored | Keys must never be in source code |
 | Disclaimer everywhere | It summarises tone; it doesn't advise |
 
@@ -1286,6 +1485,24 @@ project.
 
 10. **Duplicate model code in the app.** **Fix:** a single shared pipeline.
 
+11. **8-bit BART wrote nonsense.** PyTorch's own 8-bit mode produced broken text. Switching to CTranslate2 helped,
+    but some summaries were still odd ("drinking poison of poison"). **Cause:** BART was trained to start every
+    summary with the token `<s>`, and nothing was adding it. **Fix:** start the output with `<s>`. **Lesson:**
+    check a compressed model's output, not only its size.
+
+12. **The install failed only on the host's installer.** Streamlit Cloud uses `uv`, which couldn't combine
+    PyTorch's separate package list with the normal one. **Fix:** direct links to the CPU-only PyTorch files.
+    It was found by rehearsing the install on Linux before deploying.
+
+13. **"Reliance" found the wrong news.** "Reliance on chipmakers" matched the company Reliance. **Fix:** if the
+    visitor types a capital letter, the article must have one too.
+
+14. **Prices turned into formulas.** Streamlit's text format reads `$116 ... $250` as mathematics. **Fix:** escape
+    special symbols in all text that comes from the web.
+
+15. **The trend mixed different things.** The history chart joined whole-market and single-company reports with one
+    line. **Fix:** chart whole-market reports only.
+
 A good way to tell any of these: **symptom → investigation → root cause → fix →
 how you prevented it coming back (a test)**.
 
@@ -1304,7 +1521,27 @@ how you prevented it coming back (a test)**.
   number faithfulness 100%; novel bigrams 4%; compression 65%.
 - Time: summarise 36.7 s, sentiment 2.9 s, total about 40 s.
 
-**Live NewsAPI run (30 articles, CPU):**
+These are from full-precision BART. With the 8-bit model the app now uses, the same samples give ROUGE-1/2/L
+0.797 / 0.773 / 0.797, novel bigrams 2% and compression 67%. The mood and sector scores are identical, because
+FinBERT reads the articles, not the summaries.
+
+**The live app on Streamlit's servers (24 December 2026):**
+
+| | Whole market | "Nvidia" |
+|---|---|---|
+| Stories | 12 | 7 |
+| Mood and net tone | Cautiously positive, +0.20 | Cautiously positive, +0.12 |
+| Positive / negative / neutral | 4 / 1 / 7 | 3 / 2 / 2 |
+| ROUGE-1 / 2 / L against the source | 0.297 / 0.276 / 0.287 | 0.345 / 0.324 / 0.341 |
+| Figures found in the article | 100% | 100% |
+| New word pairs | 7% | 7% |
+| Length compared with the article | 19% | 23% |
+| Time | about 2 minutes, including the first model download | 61 s |
+
+The Nvidia run spent 47.6 s finding news, 10.5 s summarising (1.5 s a story) and 2.6 s on tone. So with the
+8-bit model **the slow part of a company search is finding the news, not running the AI**.
+
+**Older live run with NewsAPI (30 articles, full-precision BART, laptop CPU):**
 
 - Filter: 30 fetched → 1 junk, 3 off-topic, 14 not financial → 12 kept. After the
   stricter relevance rule from that run, those 12 became 9 (the bail story, the book
@@ -1314,7 +1551,7 @@ how you prevented it coming back (a test)**.
 - vs. source: ROUGE-1 0.412, ROUGE-2 0.390, ROUGE-L 0.403; number faithfulness 100%
   (0 flagged); novel bigrams 5.3%; compression 29.5%.
 - Time: summarise 83.6 s, sentiment 4.9 s, total 88.6 s. **BART is the bottleneck**
-  (roughly 4-8 s per article on CPU with 4 beams); FinBERT is fast.
+  (roughly 4-8 s per article with 4 beams); FinBERT is fast. The 8-bit model has since changed this.
 
 **Reference-based benchmark (63 CNN/DailyMail test articles, CPU):**
 
@@ -1351,7 +1588,7 @@ Caveats to say out loud:
   some of those aren't really finance (a few are about football).
 - `bart-large-cnn` was fine-tuned on the *training* split of this dataset. The test
   articles were held out, but they're the same kind of article, so this doesn't show
-  how well BART does on live NewsAPI stories.
+  how well BART does on live news.
 - ROUGE-L here is the plain version (`rougeL`). Summarisation papers usually report a
   version that works sentence by sentence (`rougeLsum`), so don't compare 0.330
   directly with the paper's 40.9.
@@ -1374,7 +1611,9 @@ Caveats to say out loud:
   article can slip through, and unusual phrasings of real news can be missed.
 - FinBERT gives **article-level** sentiment. An article saying "Apple fell while
   Microsoft rose" gets one mixed score instead of one per company.
-- BART on CPU is slow (≈ 4-8 s per article).
+- Full-precision BART on a CPU is slow (≈ 4-8 s per article). The 8-bit model took about 1.5 s on the live host.
+- FinBERT can take rising numbers as good news, even for inflation (section 7.6).
+- The free host sleeps when unused, and forgets past reports when it restarts.
 - Each article is summarised separately; there's no single combined summary
   across all articles.
 
@@ -1390,9 +1629,9 @@ Caveats to say out loud:
    small fine-tuned classifier).
 5. **Factual consistency models** (NLI- or QA-based) to check claims beyond numbers.
 6. **Multi-document summarisation**: one paragraph for the whole day.
-7. **Speed:** GPU, batched generation, DistilBART, fewer beams.
+7. **Speed:** a faster source for company news (now the slowest step), then batched generation.
 8. **Human evaluation:** rate summaries for accuracy and usefulness; hand-label
-   sentiment for a sample to measure FinBERT's accuracy on this data.
+   whole articles to measure the accuracy of the article tone score.
 9. **Price overlay:** show tone next to the index move (as context, not prediction).
 
 ---
@@ -1413,8 +1652,9 @@ streamlit run app.py          # web app at http://localhost:8501
 python main.py --mock         # CLI with sample data
 python main.py --topic Nvidia # CLI, one company
 pip install -r requirements-dev.txt
-pytest                        # 37 tests
+pytest                        # 51 tests
 python benchmark.py           # reference-based ROUGE
+python benchmark_tone.py      # tone accuracy against human labels
 ```
 
 The first run downloads about 2 GB of model weights to the Hugging Face cache
@@ -1440,8 +1680,13 @@ empty model cache, no API key):
 - Memory: 2.2 GB at the peak (while converting BART), 1.3 GB afterwards.
 - A live 12-story report: 58 s. The same report again: instant.
 
-The real host may be slower, and it clears the model cache and saved reports whenever the
-app restarts.
+**The real deployment** matched it: packages installed in under a minute, the first report including the model
+download took about 2 minutes, and there were no memory crashes. The host clears the model cache and saved
+reports whenever the app restarts, so the first visitor after a quiet spell waits longer.
+
+**Updating the live app:** push to the `main` branch on GitHub. Streamlit notices and redeploys by itself.
+
+The README has the full setup guide, a table of every setting and fixes for common problems.
 
 ---
 
@@ -1452,7 +1697,7 @@ app restarts.
 **Q: What does your project do?**
 It turns daily stock-market news into a briefing: abstractive summaries with BART,
 sentiment with FinBERT, an aggregated market mood with a sector breakdown, and
-quality checks on the summaries. It runs as a CLI, a scheduler and a Streamlit app.
+quality checks on the summaries. It is live as a web app and also runs from the terminal or on a schedule.
 
 **Q: Is this a deep-learning project?**
 Yes. Its core is two transformer neural networks: BART (encoder-decoder, about 400M
@@ -1564,7 +1809,7 @@ keywords); remove near-duplicates. All matching is whole-word.
 
 **Q: Why rules instead of an ML classifier?**
 They're fast, transparent, need no labelled data, and every rejection has a
-readable reason (shown in the Filter log). The downside is brittleness, so an ML
+readable reason (shown on the Left out page). The downside is brittleness, so an ML
 relevance classifier is listed as future work.
 
 **Q: How does deduplication work?**
@@ -1641,9 +1886,17 @@ counts can't express how sure the model is. Averaging probabilities fixes both.
 Whole-word keyword lists for 7 sectors. A sector is only described as upbeat or weak
 if it has at least 2 articles and its mean score is at least ±0.2.
 
-**Q: How would you check whether FinBERT is accurate on your data?**
-Hand-label 100-200 articles or sentences and compute accuracy, per-class precision,
-recall, F1 and a confusion matrix.
+**Q: How accurate is your sentiment model?**
+72.5% on 2,388 finance posts labelled by people, with a macro F1 of 0.668. Always answering "neutral" would get 65.6%.
+It swaps good and bad in only 2.9% of posts; most errors are neutral posts called positive or negative.
+
+**Q: Isn't 72.5% low?**
+It's a hard test: three classes, short informal posts, and text unlike what the model was trained on. It's also why the app
+averages many sentences, shows how sure the model is, quotes the evidence, and tells people to open the story.
+
+**Q: How would you improve it?**
+Fine-tune FinBERT on the training part of that dataset and measure again on the validation part, which it must
+never see in training. Then hand-label 100 to 200 whole articles to test the article score itself.
 
 ### Engineering
 
@@ -1669,13 +1922,35 @@ documents the format. Earlier the key was in the code; I removed it and the key
 should be rotated.
 
 **Q: How did you test it?**
-37 pytest tests covering filtering edge cases (including regression tests for real
+51 pytest tests covering filtering edge cases (including regression tests for real
 bugs), news fetching, aggregation, evaluation, the web page and an end-to-end pipeline run
 with the models stubbed via monkeypatch. Plus full runs on real models with sample and live data.
 
 **Q: What's the slowest part and how would you speed it up?**
-BART generation on CPU, about 4-8 s per article. Options: a GPU, batched generation,
-DistilBART or fewer beams. 8-bit quantisation is already in place.
+It used to be BART, at 4-8 s per article. After 8-bit quantisation it takes about 1.5 s on the live host, and
+for company searches the slowest part is now finding the news (48 of 61 seconds in one run), because GDELT
+limits how often you can ask. I'd look for a faster news source first.
+
+**Q: What is quantisation, and how do you know it didn't hurt quality?**
+Storing each weight as an 8-bit whole number instead of a 32-bit decimal. I ran the same 63-article benchmark
+on both versions: 0.442/0.237/0.330 for 8-bit and 0.445/0.240/0.329 for the original. The bootstrap range of
+the difference includes zero on all three.
+
+**Q: Why not use a smaller model, like DistilBART?**
+That would also fit, but it's a different model that I'd have to evaluate again. Quantising keeps the same
+model, and the benchmark showed the same quality.
+
+**Q: What happens when several people use the app at once?**
+They share one copy of the models. Reports are built one at a time behind a lock, and a finished report is
+reused for 15 minutes, so two people asking the same thing only cost one run.
+
+**Q: How do you stop a malicious headline from attacking your page?**
+Every piece of web text is escaped before it goes into HTML, and only http and https links are allowed. Tests
+try a `<script>` headline and a `javascript:` link.
+
+**Q: How did you test the deployment before going live?**
+I rehearsed it on Linux with the host's limits (2 processors, 2.7 GB of memory, empty cache, no key). That
+caught an installer problem that never appeared on my laptop.
 
 **Q: How does the scheduler work, and is it production-ready?**
 A loop that runs the pipeline and sleeps, catching errors so one bad run doesn't
@@ -1688,6 +1963,56 @@ so, so the whole pipeline still runs once the models are downloaded.
 **Q: What happens if a summary fails?**
 That article gets its first two sentences instead, marked "lead-2 fallback", so
 every list stays aligned.
+
+### Design and product
+
+**Q: How does this help someone make a decision about a stock?**
+It speeds up the research. It shows what happened, quotes the clearest good and bad facts next to each other, and
+warns when the evidence is thin or mixed. It deliberately doesn't say buy or sell, because news tone alone
+can't support that, and I haven't tested whether tone predicts prices.
+
+**Q: Why not add a buy or sell signal?**
+I'd have to prove it works: collect tone and prices over a long time, test on data the method hasn't seen, and
+include trading costs. Without that, a signal would be a guess that looks like a fact.
+
+**Q: How are the good and bad facts chosen?**
+FinBERT scores every sentence. Each story offers its most positive and most negative one, only clear ones count
+(at least 0.5 either way), and the top three per side are shown. They are quotes, so nothing is made up.
+
+**Q: Can that go wrong?**
+Yes. FinBERT can misread a sentence, for example rising inflation as good news, and a quote loses its context.
+That's why each one names its source and story, and the box says what to check.
+
+**Q: Tell me about a bug you found while testing that feature.**
+Live news broke it in ways the sample data didn't. It quoted "core PCE rose to a three-year high" and a fund that bets
+against Nvidia going up, both as good news. I added rules for both. Then a rule that skips sentences starting with
+"it" also removed "IT stocks led the gains", because it ignored capital letters. I noticed by comparing two runs
+of the same sample report, fixed it, and added a test for each case.
+
+**Q: Why is the page laid out like this?**
+It follows how traders read charts: big timeframe first, then smaller ones. The market comes first, sectors
+explain it, and the facts and stories are the evidence.
+
+**Q: What does the tone chart show?**
+One candle per story. The bar is the story's average tone and the line runs from its most negative sentence to its
+most positive one. A short line means the story is consistent; a long one means mixed news.
+
+**Q: Could someone mistake them for price candles?**
+That's a real risk, so the scale runs from -1 to +1 and the note under the chart says they are not share prices.
+
+**Q: How did you make the colours accessible?**
+I checked the green and red with a colour-blindness simulation and changed them until they stayed apart. Colour
+is never the only signal: bars also point up or down, and every story has a written label.
+
+### Statistics
+
+**Q: Explain your confidence interval.**
+I resampled the 63 article-by-article differences with replacement thousands of times and took the middle 95% of
+the averages. For ROUGE-1 it is +0.011 to +0.064. It doesn't include zero, so the lead probably isn't luck.
+
+**Q: Is 63 articles enough?**
+Enough to show that BART beats Lead-3 on this kind of text, not enough for a precise size of the gap. That's why
+I report the range and not only the average.
 
 ### Reflection
 
@@ -1717,11 +2042,13 @@ the output is trustworthy.
 | **Batch** | Several inputs processed in one forward pass |
 | **Beam search** | Decoding that keeps the k best partial outputs at each step |
 | **BERT** | Encoder-only transformer pre-trained with masked language modelling |
+| **Bootstrap** | Resampling your own results many times to see how much an average could vary |
 | **BPE** | Byte-Pair Encoding, BART's subword tokenisation |
 | **[CLS]** | BERT's special first token; its output is used for classification |
 | **Compression** | Summary length ÷ source length |
 | **Confidence** | Probability of the predicted class |
 | **Contextual embedding** | A token vector that depends on the surrounding words |
+| **CTranslate2** | C++ engine that runs transformers quickly on ordinary processors |
 | **Cross-attention** | Decoder attending to the encoder's outputs |
 | **Cross-entropy** | Loss function used to train classifiers and language models |
 | **Deduplication** | Removing near-identical articles |
@@ -1733,6 +2060,7 @@ the output is trustworthy.
 | **FinBERT** | BERT adapted to financial text for 3-class sentiment |
 | **Financial PhraseBank** | Labelled financial sentences used to train FinBERT |
 | **GIL** | Python's Global Interpreter Lock; released during I/O, so threads help with downloads |
+| **GDELT** | Free index of world news, used here for company searches |
 | **Hallucination** | Generated content not supported by the source |
 | **Inference** | Using a trained model to make predictions |
 | **Jaccard similarity** | Intersection ÷ union of two sets |
@@ -1745,14 +2073,151 @@ the output is trustworthy.
 | **Number faithfulness** | Share of summary numbers found in the source |
 | **Pre-training** | Self-supervised training on a large general corpus |
 | **Precision / recall** | Correct share of output / covered share of reference |
+| **Quantisation** | Storing weights with fewer bits to save memory |
 | **ROUGE** | Overlap-based summarisation metric (ROUGE-1, -2, -L) |
+| **RSS** | A list of a site's newest stories, published for programs to read |
 | **Self-attention** | Attention where a sequence attends to itself |
 | **Seq2seq** | Model mapping an input sequence to an output sequence |
 | **Shingle** | A run of n consecutive words |
 | **Softmax** | Turns logits into probabilities that sum to 1 |
 | **Stemming** | Reducing words to a root form so variants match |
+| **Tone candle** | This app's chart mark: a story's tone (bar) and its sentence range (line) |
 | **Token / tokenisation** | Subword unit / splitting text into them |
 | **Transfer learning** | Reusing a model trained on one task for another |
 | **Transformer** | Neural architecture built on self-attention |
 | **Truncation** | Cutting input to the model's maximum length |
 | **WordPiece** | BERT's subword tokenisation |
+
+---
+
+## 15. Using the app: a guide for visitors
+
+**Get a briefing**
+
+1. Open the [live app](https://stockn.streamlit.app/).
+2. Type a company or sector, or leave the box empty for the whole market. Use the everyday name: Nvidia, not NVDA.
+3. Press **Get the briefing** and wait one to two minutes. If the app was asleep, the first one takes longer.
+4. Start at the top: Market for the mood, Sectors for where it comes from.
+5. Read **Before you decide**.
+6. Open a headline to read the full article before relying on any figure.
+
+**Use it for a decision**
+
+1. Find out **what happened**: read the good and bad facts.
+2. Read **the side you disagree with** first. If you like a company, start with its bad news.
+3. Follow the warnings. A story with both good and bad news needs reading in full.
+4. Check **what isn't here**: the share price, the valuation, and how much you can afford to lose.
+5. Decide for yourself, or talk to a qualified adviser.
+
+**Read the tone**
+
+| Net tone | Mood shown |
+|---|---|
+| +0.25 or more | Positive |
+| +0.08 to +0.25 | Cautiously positive |
+| -0.08 to +0.08 | Neutral |
+| -0.25 to -0.08 | Cautiously negative |
+| -0.25 or less | Negative |
+| Between -0.25 and +0.25, with at least 3 in 10 stories positive and 3 in 10 negative | Mixed |
+
+The percentage beside a story is how sure the model is of its label. It is **not** a chance of the price moving.
+
+**A walk through the sample report.** Turn on the sample articles under Options and you get these ten
+stories every time, which makes it a safe demo:
+
+- Mood: cautiously positive, +0.22, from 6 positive, 2 negative and 2 neutral stories.
+- Sectors: Technology +0.38 is upbeat, Macro & Policy -0.26 is weak.
+- Story 1 is the strongest: "Asian markets slide on weak China PMI", 96% negative. Its candle is a long bar
+  with almost no line, so nearly every sentence agrees.
+- Story 8 is labelled positive, but its line runs from -0.95 to +0.86. It has both kinds of news, so read it
+  before trusting the label.
+
+**For a live demo:** open the app five minutes early and generate the report you plan to show. Asking for the
+same thing again within 15 minutes is instant.
+
+---
+
+## 16. The design of the web page
+
+The page went through three versions, which makes a good story about listening to feedback:
+
+| Version | What it was | Why it changed |
+|---|---|---|
+| 1 | Streamlit's standard look, with a side panel, number boxes and emojis | It looked like every other demo |
+| 2 | "TickerTone", a hand-drawn notebook based on a chart-reading poster | The handwriting wasn't serious enough for financial news |
+| 3 | **StockN**, a plain dark research page | Current version, approved as a picture before it was built |
+
+**What stayed from the poster:** the order, from the big picture down to the detail, and the candles.
+
+**Decisions worth explaining:**
+
+- **The name.** StockN is short for "stock news". The N sits in its own block, like a ticker symbol, and the line
+  beside it starts with "Stock news", so new visitors understand it.
+- **The font.** IBM Plex Sans, a plain font with clear numbers. A narrower version is used for headings.
+- **Green and red only ever mean good and bad news.** Nothing else on the page uses them, not even buttons.
+- **Thin lines instead of boxes.** Only "Before you decide" has a box, because it's the part to read first.
+- **Settings sit in a menu.** Most visitors only need the search box and the button.
+- **It never shows "buy" or "sell" as advice.**
+- **Phones:** the columns stack, and each story's details move under its summary.
+
+**Colours:** background `#14181B`, box `#1C2226`, text `#E4E8EA`, positive `#40B27F`, negative `#CF3F4C`,
+neutral `#8E9490`. The green and red pass a colour-blindness check.
+
+---
+
+## 17. Presenting the project
+
+**For a resume:**
+
+> **StockN: AI stock news briefings** | Python, PyTorch, Hugging Face (BART, FinBERT), CTranslate2, Streamlit, pytest
+>
+> - Built and deployed a web app that turns live market news into a daily briefing, using BART for abstractive summaries and FinBERT sentence scores to set good and bad evidence side by side.
+> - Benchmarked BART on 63 finance-filtered CNN/DailyMail articles: ROUGE-1/2/L of 0.442/0.237/0.330 vs 0.405/0.201/0.269 for a Lead-3 baseline, with 95% bootstrap intervals above zero on all three.
+> - Evaluated FinBERT on 2,388 human-labelled finance posts it wasn't fine-tuned on: 72.5% accuracy and 0.668 macro F1, vs 65.6% for a majority-class baseline.
+> - Cut BART's memory from 2.3 GB to 0.7 GB with 8-bit quantisation and no measurable ROUGE loss, fitting the app on a 2.7 GB free host.
+
+**Don't claim** that you trained the models, that it predicts prices, that the app's article
+scores are 72.5% accurate (that figure is for short posts), or that the ROUGE scores are for live news.
+
+**A two-minute demo:**
+
+1. Say the problem: too much market news, and much of it is noise or repeats.
+2. Show a report you prepared. Go from Market to Sectors to **Before you decide**, and read one fact from each side.
+3. Point at a candle with a long line and explain why one label isn't enough.
+4. Open **Left out** to show the filter at work.
+5. Open **Summary check** and explain the figure check: a wrong number is the worst mistake in finance.
+6. Finish with the benchmark and one honest limit, such as the inflation headline.
+
+---
+
+## 18. What changed since the earlier guide
+
+**Corrected**
+
+| The earlier guide said | Now |
+|---|---|
+| The reference-based benchmark hadn't been run, so don't claim BART beats Lead-3 | It has been run: BART is ahead on all three scores (section 10) |
+| News comes from NewsAPI and needs a key | RSS feeds and GDELT, no key. NewsAPI is optional, for local use |
+| Use DistilBART on a small host | The same BART in 8 bits, about 0.7 GB |
+| BART is the slowest step | For company searches, finding the news is |
+| The app has a side panel and four tabs | A search bar and five tabs, including a guide |
+| The fetched news is cached for 15 minutes | Whole finished reports are, for all visitors |
+
+**New**
+
+- **Before you decide**: the clearest facts on both sides, and what to check (section 5, `insight.py`).
+- The name StockN, the new design, the tone chart and the How to use page (sections 15 and 16).
+- The live deployment and its measured results (sections 10 and 12).
+- Quantisation and the bootstrap explained from the basics (sections 3.12 and 7.7).
+- What is and isn't checked about the articles, and what hasn't been measured (sections 7.8 and 7.9).
+- Five more bug stories (section 9) and more interview questions (section 13).
+- Resume lines and a demo script (section 17).
+- FinBERT's accuracy, measured against human labels (section 7.6).
+- 51 automated tests.
+
+**Timeline**
+
+| Date | Step |
+|---|---|
+| 3 December 2026 | Rebuilt pipeline, tests and the first guide |
+| 25 December 2026 | Benchmark, 8-bit model, new news sources, live deployment, redesign as StockN |

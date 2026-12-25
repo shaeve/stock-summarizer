@@ -111,6 +111,57 @@ def generate_market_insight(articles: list, sentiments: list) -> dict:
     }
 
 
+def ranked(articles: list) -> list:
+    """Strongest tone first. The position is the story's number everywhere it is shown."""
+    return sorted(articles, key=lambda a: -abs(a["sentiment"]["score"]))
+
+
+FACT_SCORE = 0.5  # how clearly good or bad a sentence must be to count as evidence
+
+
+def _numbers(items: list) -> str:
+    text = [str(i) for i in items]
+    return text[0] if len(text) == 1 else ", ".join(text[:-1]) + " and " + text[-1]
+
+
+def before_you_decide(articles: list, sectors: list, per_side: int = 3) -> dict:
+    """The evidence on both sides, plus what the reader should check.
+
+    good / bad: the clearest positive and negative sentences, quoted from the articles,
+    at most one per story so a single article can't fill a side.
+    checks: reasons to be careful with this report. It never says buy or sell.
+    """
+    stories = list(enumerate(ranked(articles), 1))
+
+    def facts(key, sign):
+        found = []
+        for n, a in stories:
+            f = a["sentiment"].get(key)
+            if f and sign * f["score"] >= FACT_SCORE:
+                found.append({"text": f["text"], "score": f["score"], "story": n, "source": a.get("source", "")})
+        return sorted(found, key=lambda f: -sign * f["score"])[:per_side]
+
+    def check(numbers, one, many):
+        if numbers:
+            checks.append(f"Story {numbers[0]} {one}" if len(numbers) == 1 else f"Stories {_numbers(numbers)} {many}")
+
+    checks = []
+    check([n for n, a in stories if a["sentiment"].get("low", 0) <= -FACT_SCORE and
+           a["sentiment"].get("high", 0) >= FACT_SCORE],
+          "contains both good and bad news. Read it in full.", "contain both good and bad news. Read them in full.")
+    check([n for n, a in stories if a["sentiment"]["confidence"] < 0.5],
+          "has an uncertain label (under 50%).", "have uncertain labels (under 50%).")
+    check([n for n, a in stories if a["eval"]["unsupported_numbers"]],
+          "has a summary figure that isn't in the article.", "have summary figures that aren't in the articles.")
+    check([n for n, a in stories if not a.get("mock") and not a.get("scraped", True)],
+          "could only be read as a short description.", "could only be read as short descriptions.")
+    single = [r["sector"] for r in sectors if r["articles"] == 1]
+    if single:
+        checks.append(f"{_numbers(single)} {'rests' if len(single) == 1 else 'each rest'} on a single story.")
+    checks.append("Not covered here: share price, valuation and your own risk.")
+    return {"good": facts("best", 1), "bad": facts("worst", -1), "checks": checks}
+
+
 def format_insight(ins: dict) -> str:
     if not ins.get("total"):
         return ins.get("text", "")
