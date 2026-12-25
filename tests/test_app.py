@@ -30,8 +30,12 @@ def app(monkeypatch, tmp_path):
     return AppTest.from_file(APP, default_timeout=30).run()
 
 
+def _press(app, label):
+    return next(b for b in app.button if b.label == label).click().run()
+
+
 def _generate(app):
-    return app.button[0].click().run()
+    return _press(app, "Get the briefing")
 
 
 def _html(page):
@@ -47,16 +51,15 @@ def test_how_to_use_guide_is_there_before_any_report(app):
 
 
 def test_sample_report(app):
-    app.toggle[0].set_value(True)
-    page = _generate(app)
-    assert not page.exception and not page.error
+    app.text_input[0].set_value("Nvidia")  # ignored: the samples are always the same ten stories
+    page = _press(app, "Show a sample briefing")
+    assert not page.exception and not page.error and "not live news" in page.warning[0].value
     assert '<p class="sn-mood">Positive</p>' in _html(page) and "$116" in _html(page)
     assert "Before you decide" in _html(page)
 
 
 def test_story_filter_keeps_numbers_and_handles_none(app):
-    app.toggle[0].set_value(True)
-    page = _generate(app)
+    page = _press(app, "Show a sample briefing")
     page = page.button_group[0].set_value([]).run()
     assert not page.exception and any("No stories match" in i.value for i in page.info)
 

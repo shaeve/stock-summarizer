@@ -1,7 +1,8 @@
 # sentiment.py
 """Financial sentiment with FinBERT.
 
-FinBERT was trained on single sentences (Financial PhraseBank), so instead of
+The model is FinBERT with its top layers fine-tuned by train_tone.py. It was trained
+on single sentences and short posts, so instead of
 pushing a whole truncated article through it, each article's headline and
 leading sentences are scored one by one and the class probabilities are
 averaged. That gives a label, a confidence and a net score in [-1, 1].
@@ -15,14 +16,29 @@ from preprocess import split_sentences
 LABELS = ("positive", "negative", "neutral")
 
 
+def add_trained_layers(model, path: str) -> int:
+    """Replace FinBERT's top layers with the fine-tuned ones from a file. Returns how many tensors."""
+    from safetensors.torch import load_file
+
+    trained = {k: v.float() for k, v in load_file(path).items()}
+    unknown = model.load_state_dict(trained, strict=False).unexpected_keys
+    if not trained or unknown:
+        raise ValueError(f"{path} doesn't fit this model: {unknown[:3] or 'it is empty'}")
+    return len(trained)
+
+
 @lru_cache(maxsize=1)
 def load_sentiment_model(model_name: str = config.SENTIMENT_MODEL):
     import torch
     from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
     print(f"Loading sentiment model: {model_name} ...")
-    tokenizer = AutoTokenizer.from_pretrained(model_name)
-    model = AutoModelForSequenceClassification.from_pretrained(model_name)
+    tuned = model_name == config.FINBERT and config.SENTIMENT_LAYERS != "none"
+    revision = {"revision": config.FINBERT_REVISION} if tuned else {}
+    tokenizer = AutoTokenizer.from_pretrained(model_name, **revision)
+    model = AutoModelForSequenceClassification.from_pretrained(model_name, **revision)
+    if tuned:
+        print(f"Added {add_trained_layers(model, config.SENTIMENT_LAYERS)} fine-tuned tensors.")
     device = "cuda" if torch.cuda.is_available() else "cpu"
     model.to(device).eval()
     id2label = {i: l.lower() for i, l in model.config.id2label.items()}

@@ -10,7 +10,13 @@ load_dotenv()
 
 # Models
 SUMMARIZER_MODEL = os.getenv("SUMMARIZER_MODEL", "facebook/bart-large-cnn")
-SENTIMENT_MODEL = os.getenv("SENTIMENT_MODEL", "ProsusAI/finbert")
+FINBERT = "ProsusAI/finbert"
+SENTIMENT_MODEL = os.getenv("SENTIMENT_MODEL", FINBERT)
+# The part of FinBERT this project fine-tuned (see train_tone.py), kept in the repo and
+# laid over the original. SENTIMENT_LAYERS=none runs the original model instead.
+SENTIMENT_LAYERS = os.getenv(
+    "SENTIMENT_LAYERS", os.path.join(os.path.dirname(os.path.abspath(__file__)), "model", "finbert_top_layers.safetensors"))
+FINBERT_REVISION = "0bc2ac10dda6929bcb1f77ccc43c7ec5c424f031"  # the exact version the layers were trained on
 
 # How BART runs. "ctranslate2" is an 8-bit copy of the same model: about 0.7 GB
 # of memory instead of 2.3 GB, so it fits a free host. "torch" is the original

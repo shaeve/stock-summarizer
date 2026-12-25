@@ -64,14 +64,16 @@ def show_controls():
         box, more, button = st.columns([6, 1.2, 1.6])
         topic = box.text_input("Company or sector", label_visibility="collapsed",
                                placeholder="Company or sector (empty: whole market)")
+        # Created first because Enter in the box presses the form's first button.
+        go = button.form_submit_button("Get the briefing", width="stretch")
         with more.popover("Options", width="stretch"):
             num = st.slider("Articles to look through", 10, 60, min(config.DEFAULT_NUM_ARTICLES, 60), step=10)
             stories = st.slider("Stories to summarise", 3, 20, min(max(config.MAX_STORIES, 3), 20),
                                 help="Each story takes a few seconds, so fewer is faster.")
-            use_mock = st.toggle("Use sample articles instead of live news",
-                                 help="Built-in articles, useful for a quick demo.")
-        go = button.form_submit_button("Get the briefing", width="stretch")
-    return go, topic.strip()[:60], num, stories, use_mock
+            # A button, not a switch: a switch in this menu sometimes lost its state before the form was sent.
+            use_mock = st.form_submit_button("Show a sample briefing", width="stretch",
+                                             help="Uses built-in articles, so there is no wait for live news.")
+    return go or use_mock, "" if use_mock else topic.strip()[:60], num, stories, use_mock
 
 
 def show_briefing(report: dict):
@@ -213,7 +215,7 @@ def show_guide():
     st.html(ui.bullets([
         "Nothing found? Smaller companies often have no news in the last few days. Try the sector instead.",
         "Want it faster? Open \"Options\" and lower the number of stories.",
-        "Just looking around? Turn on the sample articles under \"Options\" to see a full report in seconds.",
+        "Just looking around? Press \"Show a sample briefing\" under \"Options\".",
         "Asking again within 15 minutes with the same settings brings back the same report straight away."]))
     st.html(ui.heading("Know its limits"))
     st.html(ui.table(["It can get this wrong", "What to do"], [
@@ -263,6 +265,8 @@ with tabs[3]:
 with tabs[4]:
     show_guide()
 
-st.html(f'<footer class="sn-foot">Summaries by {config.SUMMARIZER_MODEL}, tone by {config.SENTIMENT_MODEL}. News from '
+tuned = config.SENTIMENT_MODEL == config.FINBERT and config.SENTIMENT_LAYERS != "none"
+tone_model = config.SENTIMENT_MODEL + (" with fine-tuned top layers" if tuned else "")
+st.html(f'<footer class="sn-foot">Summaries by {config.SUMMARIZER_MODEL}, tone by {tone_model}. News from '
         'publishers\' RSS feeds and the <a href="https://www.gdeltproject.org/" target="_blank" rel="noopener">GDELT Project'
         "</a>. Articles belong to their publishers. Not financial advice.</footer>")

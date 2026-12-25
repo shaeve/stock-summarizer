@@ -1,21 +1,24 @@
 # benchmark_tone.py
 """How often does FinBERT get the tone right?
 
-Compares its label with a human label on short finance posts from the validation
-split of zeroshot/twitter-financial-news-sentiment (MIT licence). FinBERT was
-fine-tuned on a different dataset, the Financial PhraseBank.
+Compares its label with a human label on 2,388 short finance posts, the validation
+split of zeroshot/twitter-financial-news-sentiment (MIT licence). train_tone.py never
+trains on these posts or on near-copies of them.
 
 It scores one short text at a time, so it tests the model, not the app's
 whole-article score (several sentences averaged, headline counted twice).
 
     pip install -r requirements-dev.txt
-    python benchmark_tone.py       # about five minutes on a laptop
+    python benchmark_tone.py       # one to two minutes on a laptop
 
-Results are written to outputs/benchmark_tone.json.
+That tests the app's fine-tuned model. To test the original FinBERT, set
+SENTIMENT_LAYERS=none first. Results go to outputs/benchmark_tone_<model>.json.
 """
 import json
 import os
 import random
+
+import config
 
 DATASET, FILE = "zeroshot/twitter-financial-news-sentiment", "sent_valid.csv"
 LABELS = ("negative", "positive", "neutral")  # the dataset's 0 (bearish), 1 (bullish), 2 (neutral)
@@ -67,14 +70,24 @@ def main():
 
     texts, truth = load_samples()
     print(f"Scoring {len(texts)} labelled posts...")
-    predicted = [max(LABELS, key=lambda k: row[k]) for row in score_sentences(texts, batch_size=32)]
-    result = report(truth, predicted)
+    order = sorted(range(len(texts)), key=lambda i: len(texts[i]))  # similar lengths together: much faster
+    predicted, sure = [None] * len(texts), [0.0] * len(texts)
+    for i, row in zip(order, score_sentences([texts[i] for i in order], batch_size=32)):
+        predicted[i] = max(LABELS, key=lambda k: row[k])
+        sure[i] = row[predicted[i]]
+    name = "finbert-original" if config.SENTIMENT_LAYERS == "none" else "finbert-tuned"
+    if config.SENTIMENT_MODEL != config.FINBERT:
+        name = os.path.basename(config.SENTIMENT_MODEL)
+    result = {"model": name, **report(truth, predicted)}
     result["accuracy_range_95"] = accuracy_range(truth, predicted)
 
     low, high = result["accuracy_range_95"]
     print(f"\nAccuracy {result['accuracy']:.1%} (95% range {low:.1%} to {high:.1%}), macro F1 {result['macro_f1']:.3f}")
     print(f"Always answering the most common label: {result['always_most_common']:.1%}")
-    print(f"Good and bad swapped: {result['opposite']:.1%}\n")
+    high = [t == p for t, p, s in zip(truth, predicted, sure) if s >= 0.9]
+    result["when_over_90_sure"] = {"posts": len(high), "accuracy": sum(high) / max(len(high), 1)}
+    print(f"Good and bad swapped: {result['opposite']:.1%}")
+    print(f"When over 90% sure ({len(high)} posts): right {result['when_over_90_sure']['accuracy']:.1%}\n")
     print(f"{'':10}{'precision':>10}{'recall':>8}{'F1':>7}{'posts':>7}")
     for k, v in result["per_label"].items():
         print(f"{k:10}{v['precision']:10.3f}{v['recall']:8.3f}{v['f1']:7.3f}{v['count']:7}")
@@ -83,8 +96,9 @@ def main():
     for t in LABELS:
         print(f"{t:10}" + "".join(f"{result['table'][t][p]:10}" for p in LABELS))
     os.makedirs("outputs", exist_ok=True)
-    with open("outputs/benchmark_tone.json", "w", encoding="utf-8") as f:
-        json.dump(result, f, indent=2)
+    # The guesses are kept so two models can be compared post by post.
+    with open(f"outputs/benchmark_tone_{name}.json", "w", encoding="utf-8") as f:
+        json.dump({**result, "predicted": predicted}, f)
 
 
 if __name__ == "__main__":
