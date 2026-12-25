@@ -6,6 +6,7 @@ from streamlit.testing.v1 import AppTest
 
 import fetch_news
 import pipeline
+import refresh
 import save_output
 import sentiment
 import summarizer
@@ -18,6 +19,7 @@ def app(monkeypatch, tmp_path):
     import streamlit as st
 
     st.cache_resource.clear()
+    monkeypatch.setattr(refresh, "_loaded", refresh.version())  # keep the stubbed modules below
     monkeypatch.setattr(save_output.config, "OUTPUT_DIR", str(tmp_path))
     monkeypatch.setattr(summarizer, "load_summarizer", lambda: None)
     monkeypatch.setattr(sentiment, "load_sentiment_model", lambda: None)

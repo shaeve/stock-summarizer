@@ -1114,6 +1114,13 @@ Downloads 2,388 finance posts labelled by people (217 KB), asks FinBERT for a la
 `report()` works out accuracy, precision, recall, F1 and the confusion matrix, written by hand instead of using a
 library, so you can explain each one. `accuracy_range()` adds a 95% bootstrap range. Results are in section 7.6.
 
+### `refresh.py`: updating without a restart
+
+Streamlit reads `app.py` on every visit but only watches the other files while someone has the page open. After one
+update the live app ran a new `app.py` with an old `config.py` and showed an error. `forget_old_modules()` compares the
+files' times and sizes with the ones it last loaded and, if they changed, drops the old modules and models so the new
+ones load.
+
 ### `train_tone.py`: fine-tuning FinBERT
 
 - `clean_split()` removes repeats and anything resembling a test post, then holds a tenth back.
@@ -1124,7 +1131,7 @@ library, so you can explain each one. `accuracy_range()` adds a 95% bootstrap ra
 
 ### `tests/`: automated tests (pytest)
 
-58 tests, a few seconds, no model downloads or internet needed:
+60 tests, a few seconds, no model downloads or internet needed:
 
 - `test_preprocess.py`: whole-word matching (the "whether"/"transport" cases), crypto
   still blocked, the 2-keyword rule, live false positives (bail story, book list)
@@ -1144,6 +1151,7 @@ library, so you can explain each one. `accuracy_range()` adds a 95% bootstrap ra
 - `test_ui.py`: web text can't inject HTML or a `javascript:` link, warnings appear, the candles are ranked
   and keep their sentence range, and no file in the main folder contains an emoji.
 - `test_web_helpers.py`: escaping, link checks, excerpts, and the report cache expiring.
+- `test_refresh.py`: changed code is loaded again, and nothing else is touched.
 - `test_train_tone.py`: no test post, repeat or lookalike gets into the training data.
 - `test_trained_layers.py`: the new layers replace only their part, and a wrong file is refused.
 - `test_benchmark_tone.py`: accuracy, precision, recall and F1 checked against an example worked out by hand.
@@ -1712,7 +1720,7 @@ streamlit run app.py          # web app at http://localhost:8501
 python main.py --mock         # CLI with sample data
 python main.py --topic Nvidia # CLI, one company
 pip install -r requirements-dev.txt
-pytest                        # 58 tests
+pytest                        # 60 tests
 python benchmark.py           # reference-based ROUGE
 python benchmark_tone.py      # tone accuracy against human labels
 python train_tone.py          # fine-tune FinBERT again (about 20 minutes)
@@ -1997,7 +2005,7 @@ documents the format. Earlier the key was in the code; I removed it and the key
 should be rotated.
 
 **Q: How did you test it?**
-58 pytest tests covering filtering edge cases (including regression tests for real
+60 pytest tests covering filtering edge cases (including regression tests for real
 bugs), news fetching, aggregation, evaluation, the web page and an end-to-end pipeline run
 with the models stubbed via monkeypatch. Plus full runs on real models with sample and live data.
 
@@ -2290,7 +2298,7 @@ the app's article scores are 86.3% accurate (that figure is for short posts), or
 - Five more bug stories (section 9) and more interview questions (section 13).
 - Resume lines and a demo script (section 17).
 - **Fine-tuned FinBERT**: 72.5% to 86.3% accuracy, with the full story in section 7.6.
-- 58 automated tests.
+- 60 automated tests.
 
 **Timeline**
 

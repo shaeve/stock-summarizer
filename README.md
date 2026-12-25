@@ -145,6 +145,7 @@ RSS feeds / GDELT / NewsAPI
 | `app.py` | The Streamlit page |
 | `ui.py` | Its styles, HTML pieces and charts |
 | `web_helpers.py` | Safe display of web text, shared 15-minute report cache |
+| `refresh.py` | Loads new code after an update without restarting the server |
 | `pipeline.py` | The one end-to-end run shared by the app, terminal and scheduler |
 | `fetch_news.py` | News sources and parallel article fetching |
 | `preprocess.py` | Cleaning and filtering, with a count for each reason |

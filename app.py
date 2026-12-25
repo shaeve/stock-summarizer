@@ -8,6 +8,11 @@ import json
 import pandas as pd
 import streamlit as st
 
+import refresh
+
+if refresh.forget_old_modules():  # the code was updated while the server was running
+    st.cache_resource.clear()
+
 import config
 import ui
 from daily_summary import generate_daily_summary
