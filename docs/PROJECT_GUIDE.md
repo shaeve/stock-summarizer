@@ -2369,7 +2369,7 @@ The Nvidia run spent 47.6 s finding news, 10.5 s summarising (1.5 s a story) and
 | Time | 60.6 s finding news, 22.3 s summarising, 4.4 s on tone |
 
 Two things to notice. ROUGE against the source is lower than before, but that isn't a worse model: the articles are now longer, so each summary is a
-smaller part of its article (section 7.2). And the flagged summary was a **real mistake that the check caught**: BART wrote a gold price as "$3,.630.90",
+smaller part of its article (section 7.2). And the flagged summary was a **real mistake that the check caught**: BART wrote a gold price as "$3.630.90",
 and the article said $3,630.90.
 
 **Older live run with NewsAPI (30 articles, full-precision BART, laptop CPU):**
