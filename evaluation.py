@@ -11,6 +11,8 @@ summary against its own source article:
   that also appear in the article. A financial summary with an invented number
   is worse than useless, and this catches the most damaging kind of
   hallucination.
+* Wrong currency: a price whose number is in the article, but with another currency.
+  BART once turned $481.10 into £481.10. Such a summary is not used (see summarizer.py).
 * Novel bigrams: share of summary bigrams not in the article, i.e. how
   abstractive (rewritten rather than copied) the summary is.
 * Compression: summary length / article length.
@@ -49,6 +51,36 @@ def number_faithfulness(original: str, summary: str):
 
 def unsupported_numbers(original: str, summary: str) -> list:
     return sorted(extract_numbers(summary) - extract_numbers(original))
+
+
+# A sign or code before the number, or a word after it: "$5", "Rs 5", "5 billion dollars".
+_MONEY = re.compile(
+    r"(?:(?<![A-Za-z])(?P<before>(?:US|HK|NZ|[ACSR])?\$|[£€¥₹]|Rs\.?|INR|USD|EUR|GBP|JPY|CNY)\s?)?"
+    r"(?P<number>\d[\d,]*(?:\.\d+)?)"
+    r"(?:[\s-]?(?:thousand|million|billion|trillion|lakh|crore|mn|bn|m|b)\b)?"
+    r"(?:[\s-]?(?P<after>dollars?|pounds?|euros?|rupees?|yen|yuan)\b)?", re.I)
+_SAME = {"us$": "$", "usd": "$", "dollar": "$", "gbp": "£", "pound": "£", "eur": "€", "euro": "€",
+         "rs": "₹", "inr": "₹", "rupee": "₹", "jpy": "¥", "yen": "¥", "cny": "¥", "yuan": "¥"}
+
+
+def money(text: str) -> dict:
+    """{number: {currency: how it was written}} for every amount with a currency."""
+    found = {}
+    for m in _MONEY.finditer(text):
+        for sign in (m["before"], m["after"]):
+            if sign:
+                sign = sign.lower().rstrip(".")
+                sign = sign if sign == "rs" else sign.removesuffix("s")
+                for number in extract_numbers(m["number"]):
+                    found.setdefault(number, {})[_SAME.get(sign, sign)] = m[0].strip()
+    return found
+
+
+def wrong_currencies(original: str, summary: str) -> list:
+    """Amounts in the summary that the article only gives in another currency."""
+    source = money(original)
+    return sorted(written for number, used in money(summary).items() if number in source
+                  for currency, written in used.items() if currency not in source[number])
 
 
 def _bigrams(text: str) -> set:

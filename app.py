@@ -228,7 +228,7 @@ def show_guide():
     st.html(ui.table(["It can get this wrong", "What to do"], [
         ["Tone: \"inflation rose\" can be read as good news, because rising numbers often are.",
          "Read the summary, not only the label."],
-        ["Summaries: names or details can be mixed up. Only figures are checked automatically.",
+        ["Summaries: names or details can be mixed up. Only figures and currencies are checked automatically.",
          "Open the original article for anything important."],
         ["Coverage: some sites block their full text, so only the headline and description are used.",
          "Compare with other sources."],

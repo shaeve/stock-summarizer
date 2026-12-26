@@ -153,7 +153,7 @@ RSS feeds / GDELT / NewsAPI
 | `sentiment.py` | Tone scores for each sentence and article |
 | `train_tone.py`, `model/` | Fine-tunes RoBERTa, and the trained layers |
 | `insight.py` | Mood, net tone, sector tone, and the "Before you decide" facts |
-| `evaluation.py` | ROUGE, figure check, rewording, length |
+| `evaluation.py` | ROUGE, figure and currency checks, rewording, length |
 | `benchmark.py` | Summary quality: BART against Lead-3 on CNN/DailyMail |
 | `benchmark_tone.py` | Tone accuracy: the model against human labels |
 | `daily_summary.py`, `save_output.py` | The text report, saving, history |
@@ -241,6 +241,7 @@ To test another model, set `SENTIMENT_MODEL` first, for example to `ProsusAI/fin
 | Rising inflation and funds that bet against a share were quoted as good news | Rules that skip these, with a test for each |
 | An update could leave the live app on old code, or hold two sets of models in memory | It reloads its own code and lets go of the old models first |
 | Quotes were cut off or made no sense alone | Only complete sentences that stand on their own are quoted |
+| A summary gave a price in pounds instead of dollars | A currency check: no false alarms on 177 summaries, and it caught all 42 signs swapped on purpose |
 | One label can hide mixed news | The tone chart shows each story's lowest and highest sentence, and mixed stories get a warning |
 
 ### Summary quality (BART)
@@ -281,6 +282,8 @@ with its own article:
 
 * **Figures found in the article**: a price, percentage or count that isn't in the source is flagged, because a wrong
   number is the most harmful mistake in finance.
+* **Currencies**: if a summary gives an article's price in another currency (BART once wrote £481.10 for $481.10), it is
+  thrown away and the article's own first sentences are shown, with a note.
 * **New word pairs**: how much was reworded instead of copied.
 * **ROUGE against the article**: how much wording the two share. This is not a quality score.
 
@@ -315,7 +318,7 @@ What to expect:
   results. GDELT, the backup search, is slow and refuses repeated requests.
 * RSS feeds are offered for personal, non-commercial use, so check each publisher's
   terms before turning this into a commercial product.
-* BART can still hallucinate. The number check catches wrong figures, not wrong names.
+* BART can still hallucinate. The checks catch wrong figures and currencies, not wrong names.
 * Sector tagging and filtering are keyword-based.
 
 ## Models

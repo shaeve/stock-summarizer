@@ -182,7 +182,9 @@ def story(n: int, a: dict) -> str:
     side = [a.get("source"), (a.get("published_at") or "")[:10], ", ".join(a["sectors"])]
     checks = ""
     if a["summary_method"] != "bart":
-        checks += '<p class="sn-check">The summary model failed here, so these are the article\'s first sentences.</p>'
+        why = ("The AI summary gave a price in the wrong currency" if "currency" in a["summary_method"]
+               else "The summary model failed here")
+        checks += f'<p class="sn-check">{why}, so these are the article\'s first sentences.</p>'
     if a["eval"]["unsupported_numbers"]:
         checks += (f'<p class="sn-check">Check these figures: {escape(", ".join(a["eval"]["unsupported_numbers"]))}. '
                    "They are not in the article text.</p>")

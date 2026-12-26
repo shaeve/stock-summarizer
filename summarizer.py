@@ -18,6 +18,7 @@ import tempfile
 from functools import lru_cache
 
 import config
+from evaluation import wrong_currencies
 from preprocess import split_sentences
 
 
@@ -142,10 +143,14 @@ def trim_to_sentence(summary: str) -> str:
 
 
 def summarize_article(text: str) -> tuple:
-    """Return (summary, method). method is 'bart' or 'lead-2 fallback'."""
+    """Return (summary, method). method is 'bart', 'lead-2 fallback' or 'lead-2 (currency)'."""
     model = load_summarizer()
     try:
         summary = trim_to_sentence(model.generate(text).strip())
+        wrong = wrong_currencies(text, summary)
+        if wrong:
+            print(f"Summary not used, wrong currency: {', '.join(wrong)}")
+            return lead_sentences(text), "lead-2 (currency)"
         if summary:
             return summary, "bart"
     except Exception as e:

@@ -779,6 +779,8 @@ renames it at the end, so a crash can't leave a half-finished model.
 8. If anything fails, or the summary is empty, **fall back** to
    `lead_sentences(text)`, the first 2 sentences, and report
    `method="lead-2 fallback"`. The UI shows a note when that happens.
+9. If the summary gives a price in the wrong currency (`wrong_currencies` in `evaluation.py`), it isn't used
+   either. The method is then `lead-2 (currency)`, with its own note.
 
 **`summarize_articles(texts, progress)`** returns **one result per input, in
 order**, and reports progress for the app's progress bar. "One per input" is
@@ -936,6 +938,9 @@ Explained in depth in section 7. The functions:
   the source. `None` if the summary has no numbers.
 - `unsupported_numbers(original, summary)`: the summary numbers not in the source
   (shown as a warning in the app).
+- `wrong_currencies(original, summary)`: amounts whose number is in the source, but only with another currency. `money()`
+  finds the amounts and treats different spellings as one currency (`Rs 500`, `₹500` and `500 rupees`). If the article gives
+  no currency, there's nothing to compare, so nothing is flagged.
 - `novel_bigram_ratio(original, summary)`: share of the summary's word pairs that
   don't occur in the source.
 - `evaluate_all(originals, summaries)`: all metrics per article, averages (ignoring
@@ -1141,7 +1146,7 @@ the new ones loaded, then settled at 3.7 GB.
 
 ### `tests/`: automated tests (pytest)
 
-62 tests, a few seconds, no model downloads or internet needed:
+72 tests, a few seconds, no model downloads or internet needed:
 
 - `test_preprocess.py`: whole-word matching (the "whether"/"transport" cases), crypto
   still blocked, the 2-keyword rule, live false positives (bail story, book list)
@@ -1151,6 +1156,8 @@ the new ones loaded, then settled at 3.7 GB.
   matching ("chairman" ≠ AI), "Before you decide" (both sides shown, weak sentences left out, headlines never
   quoted, warnings), probability aggregation, number extraction and
   faithfulness, and evaluation alignment.
+- `test_currency.py`: swapped currency signs are caught, correct amounts in many spellings are left alone, and the
+  reader gets the article's own sentences instead.
 - `test_pipeline.py`: the whole pipeline end-to-end with **stubbed models**
   (`monkeypatch` replaces BART and RoBERTa with fake functions), checking that every
   article gets a title, summary and sentiment and that the report renders.
@@ -1330,6 +1337,9 @@ Limits: it only checks numbers, not names or claims ("Apple" vs. "Google" wouldn
 be caught), and a number that appears elsewhere in the article could be misused in
 the wrong context. More thorough factual-consistency methods exist (NLI-based or
 question-answering-based checkers); see future work.
+
+**Currency check:** a figure can be right and still mislead, as when $481.10 becomes £481.10. So the currency is compared too.
+A wrong figure only gets a warning, but a summary with a wrong currency is replaced.
 
 ### 7.4 Novel bigrams (abstractiveness)
 
@@ -1590,6 +1600,15 @@ project.
 15. **The trend mixed different things.** The history chart joined whole-market and single-company reports with one
     line. **Fix:** chart whole-market reports only.
 
+16. **An update broke the live page.** The server ran a new `app.py` with an old `config.py`, because Streamlit only watches
+    the other files while someone has the page open. **Fix:** the app compares its files with the ones it loaded and
+    reloads them itself (`refresh.py`). A rehearsal then showed the old models staying in memory, so it lets go of them too.
+
+17. **Dollars became pounds.** On the live site, BART wrote that AMD closed at £481.10. The article said $481.10. The figure
+    check passed, because the number itself was right. BART learned from CNN and the Daily Mail, a British paper, which may
+    be why. **Fix:** compare the currency too, and show the article's own sentences if it's wrong. **Checked:** no false
+    alarms on 177 summaries, and all 42 signs swapped on purpose were caught.
+
 A good way to tell any of these: **symptom → investigation → root cause → fix →
 how you prevented it coming back (a test)**.
 
@@ -1688,7 +1707,7 @@ Caveats to say out loud:
 
 - No reference summaries for live news, so the app's ROUGE is only a sanity check. The
   reference-based benchmark uses 63 CNN/DailyMail articles, not live news.
-- BART can still hallucinate; the number check doesn't catch wrong names or claims.
+- BART can still hallucinate; the figure and currency checks don't catch wrong names or claims.
 - Scraping fails on paywalled or JavaScript-heavy sites; then only the short feed
   summary is available.
 - Company searches cover only the last few days, and a quiet company may have no results.
@@ -1739,7 +1758,7 @@ streamlit run app.py          # web app at http://localhost:8501
 python main.py --mock         # CLI with sample data
 python main.py --topic Nvidia # CLI, one company
 pip install -r requirements-dev.txt
-pytest                        # 62 tests
+pytest                        # 72 tests
 python benchmark.py           # reference-based ROUGE
 python benchmark_tone.py      # tone accuracy against human labels
 python train_tone.py          # fine-tune RoBERTa again (about 90 minutes)
@@ -2072,7 +2091,7 @@ so, so the whole pipeline still runs once the models are downloaded.
 
 **Q: What happens if a summary fails?**
 That article gets its first two sentences instead, marked "lead-2 fallback", so
-every list stays aligned.
+every list stays aligned. The same happens if the summary gives a price in the wrong currency.
 
 ### Design and product
 
@@ -2326,7 +2345,8 @@ the app's article scores are 89.6% accurate (that figure is for short posts), or
 - Five more bug stories (section 9) and more interview questions (section 13).
 - Resume lines and a demo script (section 17).
 - **A tone model trained for this project**: 72.5% to 86.3% (FinBERT) to 89.6% (RoBERTa), with the full story in section 7.6.
-- 62 automated tests.
+- A check for wrong currencies in summaries (sections 7.3 and 9).
+- 72 automated tests.
 
 **Timeline**
 
