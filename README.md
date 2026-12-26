@@ -2,6 +2,8 @@
 
 **Stock news, summarised and weighed before you decide.**
 
+[![Tests](https://github.com/shaeve/stock-summarizer/actions/workflows/tests.yml/badge.svg)](https://github.com/shaeve/stock-summarizer/actions/workflows/tests.yml)
+
 **[Open the live app](https://stockn.streamlit.app/)** (free hosting: if it has been
 asleep, the first briefing takes a few extra minutes while the AI models load)
 
@@ -78,6 +80,18 @@ streamlit run app.py
 Your browser opens <http://localhost:8501>. The first briefing downloads about 2 GB of models and converts BART to a
 smaller format. Later starts reuse them.
 
+### Or use Docker
+
+With [Docker](https://docs.docker.com/get-started/get-docker/) you don't need Python. Get the code (step 1), then:
+
+```bash
+docker build -t stockn .
+docker run -p 8501:8501 -v stockn-data:/data stockn
+```
+
+Open <http://localhost:8501>. Give Docker at least 3 GB of memory. The image takes 1.9 GB of disk space, and the models and saved reports are kept in the `stockn-data`
+volume, so later starts reuse them. To change a setting, add it before the last word, such as `-e MAX_STORIES=6`.
+
 ### Other ways to run it
 
 ```bash
@@ -128,6 +142,8 @@ Never commit `.env` or `.streamlit/secrets.toml`. Both are git-ignored. Colours 
 | "The company news search is busy" | The free search (GDELT) limits how often it can be used. Wait a few minutes, or leave the box empty |
 | The page shows sample articles by itself | No news source answered. Check your connection and try again |
 | It runs out of memory | Close other programs and keep `SUMMARIZER_BACKEND` on `ctranslate2` |
+| Docker says it can't connect | Start Docker Desktop, wait until it says it is running, then try again |
+| Docker says port 8501 is already in use | Use `-p 8502:8501` and open <http://localhost:8502> |
 
 ## How it works
 
@@ -159,6 +175,7 @@ flowchart LR
 | RSS feeds and GDELT | NewsAPI | No key, and NewsAPI's free plan doesn't allow public apps |
 | Written filter rules | A trained filter | Needs no labelled data, and can say why a story was dropped |
 | Quotes from both sides | A buy or sell signal | A quote can be checked. A signal would be a guess |
+| One Docker image, models kept outside it | Models inside the image | About 2 GB smaller, and an update doesn't download them again |
 
 The [project guide](docs/PROJECT_GUIDE.md) has the full report: diagrams of every part, the other options for each decision,
 trade-offs, challenges, strengths and weaknesses of the models, interview questions, and
@@ -186,7 +203,9 @@ trade-offs, challenges, strengths and weaknesses of the models, interview questi
 | `daily_summary.py`, `save_output.py` | The text report, saving, history |
 | `main.py`, `scheduler.py` | Terminal command, repeated runs |
 | `config.py` | Settings |
-| `tests/` | Automated tests with the models replaced by stand-ins |
+| `tests/` | 146 automated tests with the models replaced by stand-ins |
+| `.github/workflows/tests.yml` | Runs the tests, and checks the Docker image, on every push |
+| `Dockerfile`, `.dockerignore` | The Docker image, and which files may go into it |
 
 ## Results
 
@@ -211,12 +230,12 @@ test was made stricter and all three models were scored again.
 
 | | 1. Ready-made FinBERT | 2. FinBERT, fine-tuned | 3. RoBERTa, fine-tuned (in the app) |
 |---|---|---|---|
-| **Accuracy** (95% range) | 72.0% (70.2% to 73.8%) | 86.4% (85.0% to 87.8%) | **89.3%** (88.1% to 90.7%) |
+| **Accuracy** (95% range) | 72.0% (70.2% to 73.7%) | 86.4% (85.1% to 87.8%) | **89.3%** (88.1% to 90.7%) |
 | **Macro F1** | 0.661 | 0.817 | **0.861** |
 | Good and bad news swapped | 2.9% of posts | 1.4% | **0.7%** |
 | Right when it is over 90% sure | 85.5% | 93.1% | **96.8%** |
 
-Compared post by post, the gain over the first version is 17.3 points (95% range 15.2 to 19.4), and over the second it is
+Compared post by post, the gain over the first version is 17.3 points (95% range 15.3 to 19.3), and over the second it is
 2.9 points (1.6 to 4.2).
 
 The model in the app, label by label:
@@ -320,6 +339,9 @@ These are for the 8-bit model the app uses. Full-precision BART
 (`SUMMARIZER_BACKEND=torch`) scored 0.445 / 0.240 / 0.329, so shrinking the model to
 about a third of the memory made no measurable difference.
 
+The table was measured on Windows. In the Linux container the same model scored 0.449 / 0.243 / 0.333. The wording
+of some summaries differs between the two systems, but the scores match within noise.
+
 How to read them:
 
 * The sample is small, and the keyword rule lets in some non-finance stories
@@ -341,6 +363,11 @@ with its own article:
 * **New word pairs**: how much was reworded instead of copied.
 * **ROUGE against the article**: how much wording the two share. This is not a quality score.
 
+### Automatic tests
+
+After every push, [GitHub Actions](https://github.com/shaeve/stock-summarizer/actions) runs all 146 tests on Python 3.11 and 3.14, then builds the Docker image and checks that it
+starts. The tests use stand-ins for the models, so they check the code. The benchmarks above check the models.
+
 ## Deploying on Streamlit Community Cloud (free)
 
 1. Push the project to a GitHub repository (`.env`, `secrets.toml` and `outputs/`
@@ -358,6 +385,8 @@ What to expect:
   approximate maximum), starting from nothing took about 3 minutes, a 12-story live
   report about 1 minute, and memory peaked at 2.2 GB and settled at about 1.4 GB.
   The real host may be slower.
+* It updates itself after each push to `main`, without waiting for the automatic tests. To check a change first, use a
+  branch and a pull request.
 * The app sleeps after a period without visitors, and restarts from scratch when
   someone wakes it.
 * Saved reports (History) are cleared on every restart.

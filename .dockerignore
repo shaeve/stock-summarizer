@@ -1,0 +1,9 @@
+# Leave everything out, then allow only what the app needs. A new file with a key
+# in it can't end up in the image by accident.
+*
+!*.py
+!requirements.txt
+!model/
+!.streamlit/
+.streamlit/secrets.toml
+**/__pycache__

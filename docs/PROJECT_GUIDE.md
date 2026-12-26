@@ -3,7 +3,7 @@
 **Live app:** <https://stockn.streamlit.app/>
 **Code:** <https://github.com/shaeve/stock-summarizer>
 
-*Updated 26 December 2026. StockN was called "AI Stock News Summariser" in the first edition.*
+*Updated 27 December 2026. StockN was called "AI Stock News Summariser" in the first edition.*
 
 This guide is the full report on the project: the problem, the deep-learning ideas behind it, how every part works and connects,
 what was done and why, which other options existed, what went wrong, how the results are measured, and the questions you're
@@ -98,7 +98,7 @@ the clearest good and bad facts side by side, and quality checks on the summarie
 
 **Tech stack:** Python, PyTorch, Hugging Face Transformers (BART, RoBERTa), CTranslate2,
 BeautifulSoup (scraping), rouge-score (evaluation), Streamlit and Altair (web app and charts), pytest (tests),
-Streamlit Community Cloud (hosting).
+GitHub Actions (runs the tests on every push), Docker (packaging), Streamlit Community Cloud (hosting).
 
 **The 30-second pitch you can say out loud:**
 
@@ -752,6 +752,8 @@ free host has.
 | `benchmark_tone.py` | Measures tone accuracy on 2,194 posts labelled by people |
 | `benchmark.py` | Measures BART against human-written summaries and Lead-3 |
 | `tests/` | 146 automated tests, with the big models replaced by stand-ins |
+| `.github/workflows/tests.yml` | Tells GitHub to run those tests, and to build and start the Docker image, on every push |
+| `Dockerfile`, `.dockerignore` | The recipe for the Docker image, and the list of files allowed into it |
 
 ### 4.4 How the files depend on each other
 
@@ -889,12 +891,21 @@ it isn't used to pick the best round.
 flowchart LR
     DEV["Laptop<br/>code, tests, training"] -- "git push" --> GH["GitHub<br/>main branch"]
     GH -- "noticed automatically" --> ST["Streamlit Community Cloud<br/>about 2.7 GB of memory"]
+    GH -- "every push" --> CI["GitHub Actions<br/>146 tests, Docker check"]
+    CI -- "pass or fail" --> DEV
     HF["Hugging Face"] -- "about 2 GB, first start" --> ST
     ST --> V["Visitors<br/>stockn.streamlit.app"]
 ```
 
 On its first start the server installs the packages, downloads the models and shrinks BART to 8 bits. After that everything stays
 in memory until the app goes to sleep. There is no database, no paid service and no secret key.
+
+**Two things happen on a push, side by side.** Streamlit updates the live app, and GitHub Actions runs the tests. They don't wait for each other, so a
+failed test sends a warning but doesn't stop the update. To check first, push to another branch and open a pull request: the tests run there,
+and the live app only changes after the merge.
+
+The **Docker image** is a second way to run the same app, on any computer or server with Docker. The live app doesn't use it, because Streamlit's free host
+installs the packages itself from `requirements.txt`.
 
 ### 4.10 Why this shape, and what else was possible
 
@@ -1615,6 +1626,9 @@ later, but a host still counts it as used.
 `conftest.py` adds the project folder to Python's import path so tests can
 `import preprocess` etc.
 
+**Where they run:** on the laptop with `pytest`, and on GitHub's Linux machines after every push, with Python 3.11 and 3.14 (the oldest and newest versions the
+project supports).
+
 Why stub the models in tests? Tests should be fast and test **your logic**
 (filtering, alignment, aggregation), not Hugging Face's models. The real models were
 checked with full runs (section 10).
@@ -1657,6 +1671,9 @@ These are short, but listed so that no part of the code is a surprise.
 |---|---|
 | `requirements.txt` | Runtime packages. Links Linux hosts to the small CPU-only PyTorch, not the multi-GB GPU one |
 | `requirements-dev.txt` | Adds `pytest` and `datasets` (for tests and benchmark) |
+| `Dockerfile` | Builds the image: Python 3.14, the packages, the code, a user without admin rights, a health check, and one folder (`/data`) for models and reports |
+| `.dockerignore` | Leaves everything out of the image except the files the app needs, so a key can't get in by accident |
+| `.github/workflows/tests.yml` | The automatic checks: two test jobs (Python 3.11 and 3.14) and one Docker job |
 | `.env.example` | Template for `.env` (optional NewsAPI key and settings) |
 | `.gitignore` | Keeps `.env`, `secrets.toml`, `outputs/`, `.venv/`, caches out of git |
 | `.streamlit/config.toml` | Theme: dark colours and the font |
@@ -1844,7 +1861,7 @@ Leaving them out changed the result by 0.3 points. It's a small change, but this
 
 | Measure | 1. Ready-made FinBERT | 2. FinBERT, fine-tuned | 3. RoBERTa, fine-tuned | In plain words |
 |---|---|---|---|---|
-| Accuracy | 72.0% (70.2% to 73.8%) | 86.4% (85.0% to 87.8%) | **89.3%** (88.1% to 90.7%) | 1,580, then 1,896, then 1,960 right |
+| Accuracy | 72.0% (70.2% to 73.7%) | 86.4% (85.1% to 87.8%) | **89.3%** (88.1% to 90.7%) | 1,580, then 1,896, then 1,960 right |
 | Macro F1 | 0.661 | 0.817 | **0.861** | Average of the three F1 scores, so small classes count equally |
 | Good and bad swapped | 2.9% | 1.4% | **0.7%** | 64 posts, then 30, then 15: the most serious mistake |
 | Right when over 90% sure | 85.5% | 93.1% | **96.8%** | Its confidence can be trusted more |
@@ -1853,10 +1870,11 @@ Always answering "neutral" scores 66.1%, so that's what no model at all would ge
 
 **Are the gains real?** A paired bootstrap compares two versions post by post:
 
-- Version 3 against version 1: 17.3 points better, range 15.2 to 19.4. It fixed 484 mistakes and made 104 new ones.
+- Version 3 against version 1: 17.3 points better, range 15.3 to 19.3. It fixed 484 mistakes and made 104 new ones.
 - Version 3 against version 2: 2.9 points better, range 1.6 to 4.2. It fixed 148 and made 84 new ones.
 
-Neither range includes zero, so neither gain is luck.
+Neither range includes zero, so luck in which posts were picked doesn't explain either gain. These two ranges use 50,000 resamples. An earlier edition
+used fewer and gave 15.2 to 19.4: a bootstrap draws at random, so the last digit can move a little.
 
 **The model in the app, label by label:**
 
@@ -2118,6 +2136,18 @@ becomes important.
 **Chosen:** no. Nothing in this project shows that news tone predicts prices, so a signal would be a guess that looks like a fact.
 It shows evidence for both sides instead. **The cost:** some visitors want a direct answer and won't get one.
 
+#### 14. How should the project be checked and packaged?
+
+| Question | Chosen | Other options | Why |
+|---|---|---|---|
+| Who runs the tests? | **GitHub Actions** | Only me, by hand; Jenkins or another server | People forget. It's free for public projects, needs no server, and the result shows on the project page |
+| On which Python? | **3.11 and 3.14** | Every version; only mine | The oldest and newest catch most problems in half the time |
+| With the real models? | **No, with stand-ins** | Download 2 GB on each push | Quick and repeatable. The benchmarks test the real models separately |
+| How is it packaged? | **One Docker image** | Only the setup steps; several containers with Docker Compose | It's one program with no database, so one container is enough |
+| Are the models inside the image? | **No, downloaded into a volume** | Copy them in | The image stays at 1.9 GB and not about 2 GB more, and an update doesn't download them again. **The cost:** the first start needs internet and takes longer |
+
+A tool such as Kubernetes manages many containers on many machines. With one container there is nothing to manage, so it was left out on purpose.
+
 ### 8.2 Smaller decisions
 
 | Decision | Why |
@@ -2146,6 +2176,8 @@ It shows evidence for both sides instead. **The cost:** some visitors want a dir
 | Models cached for as long as the server runs, reports for 15 minutes | News gets old, models don't |
 | One report built at a time (a lock) | Two BART runs at once could use up a small host's memory and processor |
 | 8-bit BART through CTranslate2 | Fits a 2.7 GB host; no measurable loss in ROUGE |
+| The container doesn't run as an administrator | If someone broke into the app, they could do less |
+| `requirements.txt` is copied into the image before the code | Docker reuses finished steps, so a code change doesn't install every package again |
 | RSS and GDELT instead of NewsAPI online | NewsAPI's free plan doesn't allow deployed apps |
 | Short extracts and links, not whole articles | The articles belong to their publishers |
 | Market, Sectors, evidence, then stories | Readers get the answer first and the detail after |
@@ -2168,6 +2200,7 @@ It shows evidence for both sides instead. **The cost:** some visitors want a dir
 | One report at a time, so memory is safe | Visitors sometimes wait for each other |
 | 12 stories in one to two minutes | Other stories that passed the filter aren't summarised |
 | Honest limits in the app | It looks less impressive than apps that promise predictions |
+| Automatic tests in minutes, without the big models | A problem inside the real models is only seen in the benchmarks or a full run |
 
 ---
 
@@ -2357,7 +2390,7 @@ how you prevented it coming back (a test)**.
 - Time: summarise 36.7 s, sentiment 2.9 s, total about 40 s.
 
 These are from full-precision BART. With the 8-bit model the app now uses, the same samples give ROUGE-1/2/L
-0.797 / 0.773 / 0.797, novel bigrams 2% and compression 67%. The mood and sector scores are identical, because
+0.797 / 0.773 / 0.797, novel bigrams 2% and compression 67% on Windows, and 0.770 / 0.742 / 0.770, 3% and 64% in the Linux container. The mood and sector scores are identical, because
 the tone model reads the articles, not the summaries.
 
 **The live app on Streamlit's servers (24 December 2026):**
@@ -2422,6 +2455,10 @@ summary with a **human-written** one. Don't quote the BART paper's numbers as yo
   scored 0.445 / 0.240 / 0.329 on the same articles. The 95% range of the difference
   between the two includes zero on all three metrics, so there's no measurable loss.
 
+- **Windows and Linux:** the table was measured on a Windows laptop. In the Linux container, the same 8-bit model scored 0.449 / 0.243 / 0.333 and beat Lead-3 on
+  40, 38 and 45 of the 63 articles. Only 14 of the 63 summaries were word for word the same. A likely reason is that the two versions of CTranslate2 use different maths routines, so tiny rounding
+  differences sometimes lead beam search to another sentence. The 95% range of the difference includes zero on all three metrics, so neither is better. The lower figures are the ones published.
+
 - **What the interval means:** I resampled the 63 articles with replacement many times
   and recomputed the BART-minus-Lead-3 difference each time (a *paired bootstrap*).
   The middle 95% of those differences stays above zero for all three metrics, so the
@@ -2460,6 +2497,7 @@ Caveats to say out loud:
 | Free, with no key or account | The free host sleeps, and is slow to wake |
 | The same code runs online, in a terminal or on a schedule | One report at a time, so it isn't ready for many visitors |
 | Every rule and score can be explained | Rules need updating by hand when wording changes |
+| Tested on every push, and runs anywhere with Docker | A failed test warns, but doesn't stop the live update |
 
 ### 11.2 Limitations (say these honestly when asked)
 
@@ -2478,9 +2516,11 @@ Caveats to say out loud:
 - The app gives **article-level** sentiment. An article saying "Apple fell while
   Microsoft rose" gets one mixed score instead of one per company.
 - Full-precision BART on a CPU is slow (≈ 4-8 s per article). The 8-bit model took about 1.5 s on the live host.
+- The same article can get a slightly different summary on Windows and on Linux (section 10). The scores match within noise.
 - A few quotes under "Before you decide" still need their article to make sense: 4 of 77 when I checked by hand (section 9.2, story 25).
 - The tone model is unsure about rising numbers that are bad news, such as inflation (section 7.6).
 - The free host sleeps when unused, and forgets past reports when it restarts.
+- The automatic tests use stand-ins for the models, and the live app updates even if they fail (section 4.9).
 - Each article is summarised separately; there's no single combined summary
   across all articles.
 
@@ -2543,6 +2583,28 @@ python train_tone.py          # fine-tune RoBERTa again (about 90 minutes)
 The first run downloads about 2 GB of model weights to the Hugging Face cache
 (`~/.cache/huggingface`); later runs load from disk.
 
+**With Docker**, no Python setup is needed:
+
+```powershell
+docker build -t stockn .
+docker run -p 8501:8501 -v stockn-data:/data stockn
+```
+
+Then open <http://localhost:8501>. Give Docker at least 3 GB of memory.
+
+| Part | Meaning |
+|---|---|
+| `build -t stockn .` | Follow the `Dockerfile` in this folder and name the result `stockn` |
+| `-p 8501:8501` | Connect port 8501 of the computer to port 8501 of the container |
+| `-v stockn-data:/data` | Keep the models and saved reports in a **volume**, which stays when the container is removed |
+| `-e MAX_STORIES=6` | Optional: change a setting from `config.py` |
+
+**What was checked** (Docker on Windows, held to 2 processors and 2.7 GB of memory, like the free host): the image takes 1.9 GB of disk space. The first start, including the model download, the conversion of BART and a 10-story sample briefing, took 3 minutes 35 seconds.
+The same briefing with the models already in the volume took 44 seconds. It was never stopped for using too much memory. All 146 tests also passed on Linux with Python 3.11 and 3.14.
+
+**The automatic tests** need no commands. After a push, open the **Actions** tab on GitHub. A green tick means that all 146 tests passed on Python 3.11 and 3.14,
+and that the Docker image was built, its AI libraries loaded and its page answered. A red cross opens the log with the failing test.
+
 **Deploy to Streamlit Community Cloud (free):** push to GitHub, sign in at
 share.streamlit.io, create an app pointing at `app.py`, and press Deploy. No secrets are
 needed, and a NewsAPI key shouldn't be added (its free plan doesn't allow deployed apps).
@@ -2567,7 +2629,7 @@ empty model cache, no API key):
 download took about 2 minutes. It later ran out of memory once, after an update (section 9.2, story 18). The host clears the model cache and saved
 reports whenever the app restarts, so the first visitor after a quiet spell waits longer.
 
-**Updating the live app:** push to the `main` branch on GitHub. Streamlit notices and redeploys by itself.
+**Updating the live app:** push to the `main` branch on GitHub. Streamlit notices and redeploys by itself, while GitHub Actions runs the tests.
 
 The README has the full setup guide, a table of every setting and fixes for common problems.
 
@@ -2793,7 +2855,7 @@ memorise, so I changed the base model to RoBERTa and trained it on the same post
 
 **Q: How do you know the improvement is real?**
 Three things. I left out test posts that resemble a training post. I chose the best round on separate held-back
-posts, not on the test. And a paired bootstrap puts the total gain between 15.2 and 19.4 points.
+posts, not on the test. And a paired bootstrap puts the total gain between 15.3 and 19.3 points.
 
 **Q: What is data leakage, and did you have any?**
 It's when test examples slip into training, so the score looks better than it is. And yes, I had some. 53 of the 2,388 test posts were
@@ -2871,6 +2933,35 @@ should be rotated.
 146 pytest tests covering filtering edge cases (including regression tests for real
 bugs), news fetching, aggregation, evaluation, the web page and an end-to-end pipeline run
 with the models stubbed via monkeypatch. Plus full runs on real models with sample and live data.
+
+The same tests run on GitHub after every push, on Python 3.11 and 3.14.
+
+**Q: What does your CI do, exactly?**
+CI means continuous integration: checking every change automatically. On each push, GitHub Actions starts three clean Linux machines. Two install the packages and run all 146
+tests, on the oldest and newest Python I support. The third builds the Docker image, loads the AI libraries, starts it and waits for the page to answer.
+
+**Q: Does a failed test stop the live app from updating?**
+Not today. Streamlit watches the main branch itself, so a failure warns me but doesn't block. The fix is to work on a branch and use a **branch protection** rule that only
+allows a merge when the tests pass. For one developer I kept it simple, and I know what it costs.
+
+**Q: Why use Docker?**
+So it runs the same everywhere. The image holds the right Python, the packages and the code, so "it works on my machine" stops being a problem. It also means I'm not tied to Streamlit's host.
+
+**Q: Is the live app running in Docker?**
+No. Streamlit's free host installs from `requirements.txt` itself. The image is for running it anywhere else, and CI checks that it still builds and starts.
+
+**Q: How did you make the image small and safe?**
+It starts from the slim Python image and uses the processor-only PyTorch, which avoids several GB of graphics-card libraries. The models go into a volume, not the image. It runs as a normal user, and `.dockerignore`
+blocks everything except the files on a short list, so no key can slip in.
+
+**Q: What's the difference between an image, a container and a volume?**
+The image is the packed app, which never changes. A container is one running copy of it. A volume is storage outside the container, so the models and reports survive when the container is replaced.
+
+**Q: Why not Kubernetes or Docker Compose?**
+Compose starts several containers together, and Kubernetes runs many across machines. I have one container and no database, so they'd add work and solve nothing. I'd add them with the queue and workers in section 20.4.
+
+**Q: Why don't the CI tests use the real models?**
+They'd download 2 GB on every push and be slow, and a tiny wording change could fail a test for no good reason. The tests check my code. The benchmarks check the models, and I run those when a model changes.
 
 **Q: What's the slowest part and how would you speed it up?**
 It used to be BART, at 4-8 s per article. After 8-bit quantisation it takes about 1.5 s on the live host, and
@@ -3052,6 +3143,7 @@ the output is trustworthy.
 | **Bootstrap** | Resampling your own results many times to see how much an average could vary |
 | **BPE** | Byte-Pair Encoding, the subword tokenisation of BART and RoBERTa |
 | **Checkpoint** | A saved set of model weights |
+| **CI (continuous integration)** | Testing every change automatically when it is pushed |
 | **Classification head** | The small layers on top of a model that turn its output into labels |
 | **Class imbalance** | When some labels are much more common than others |
 | **[CLS]** | BERT's special first token; its output is used for classification |
@@ -3059,6 +3151,7 @@ the output is trustworthy.
 | **Confidence** | Probability of the predicted class |
 | **Confidence interval** | A range that likely contains the true value |
 | **Confusion matrix** | Table of true labels against predicted labels |
+| **Container** | One running copy of a Docker image, separate from the rest of the computer |
 | **Contextual embedding** | A token vector that depends on the surrounding words |
 | **Cross-attention** | Decoder attending to the encoder's outputs |
 | **Cross-entropy** | Loss function used to train classifiers and language models |
@@ -3067,6 +3160,7 @@ the output is trustworthy.
 | **Data leakage** | Test examples slipping into the training data, which makes a score look too good |
 | **Deduplication** | Removing near-identical articles |
 | **Discriminative learning rates** | Different learning rates for different parts of a model |
+| **Docker image** | An app packed with everything it needs to run |
 | **Domain shift** | When a model meets text unlike what it was trained on |
 | **Dropout** | Switching off random connections in training to reduce overfitting |
 | **Early stopping** | Ending training when the held-back score stops improving |
@@ -3081,8 +3175,10 @@ the output is trustworthy.
 | **FP16 / INT8** | 16-bit decimal / 8-bit whole number formats for weights |
 | **GDELT** | Free index of world news, used here for company searches |
 | **GIL** | Python's Global Interpreter Lock; released during I/O, so threads help with downloads |
+| **GitHub Actions** | GitHub's service that runs checks on its own machines, used here for CI |
 | **Gradient clipping** | Limiting the size of gradients so one batch can't cause a huge step |
 | **Hallucination** | Generated content not supported by the source |
+| **Health check** | A small regular request that shows whether an app is still answering |
 | **Hold-out split** | Setting aside data for validation and testing |
 | **Hyperparameter** | A setting chosen before training, such as the learning rate |
 | **Inference** | Using a trained model to make predictions |
@@ -3123,6 +3219,7 @@ the output is trustworthy.
 | **Truncation** | Cutting input to the model's maximum length |
 | **TTL cache** | Stored results that expire after a set time |
 | **Validation set** | Held-back data for choosing between versions, separate from the test set |
+| **Volume** | Storage outside a container that stays when the container is removed |
 | **Warm-up** | Raising the learning rate gradually at the start of training |
 | **Weight decay** | Pulling weights slightly towards zero to reduce overfitting |
 | **WordPiece** | BERT's subword tokenisation |
@@ -3208,24 +3305,27 @@ neutral `#8E9490`. The green and red pass a colour-blindness check.
 
 **For a resume (full version):**
 
-> **StockN: AI stock news briefings** | Python, PyTorch, Hugging Face Transformers, CTranslate2, Streamlit, pytest
+> **StockN: AI stock news briefings** | Python, PyTorch, Hugging Face Transformers, CTranslate2, Streamlit, Docker, GitHub Actions, pytest
 > Live: stockn.streamlit.app | Code: github.com/shaeve/stock-summarizer
 >
 > - Built and deployed an end-to-end NLP pipeline that turns live market news into a one-page briefing: concurrent scraping, rule-based filtering, near-duplicate removal, BART abstractive summarisation and RoBERTa sentiment analysis.
 > - Fine-tuned RoBERTa on 8,320 labelled finance posts by partial fine-tuning (6 of 12 encoder layers frozen, discriminative learning rates, AdamW with warm-up), raising accuracy from 72.0% (ready-made FinBERT) to 89.3% and macro F1 from 0.661 to 0.861 on 2,194 unseen posts.
-> - Found and removed train/test leakage by excluding 194 test posts that resembled training data, and confirmed the gain with a paired bootstrap (95% interval: 15.2 to 19.4 points).
+> - Found and removed train/test leakage by excluding 194 test posts that resembled training data, and confirmed the gain with a paired bootstrap (95% interval: 15.3 to 19.3 points).
 > - Benchmarked BART against a Lead-3 baseline on 63 finance-related CNN/DailyMail articles: ROUGE-1/2/L of 0.442/0.237/0.330 vs 0.405/0.201/0.269.
 > - Cut BART's memory from 2.3 GB to 0.7 GB with post-training INT8 quantisation and no measurable ROUGE loss, fitting both models on a free 2.7 GB host.
-> - Added hallucination checks for figures and currencies, backed by 100+ automated tests; the currency check caught all 42 injected errors with no false alarms on 177 summaries.
+> - Added hallucination checks for figures and currencies; the currency check caught all 42 injected errors with no false alarms on 177 summaries.
+> - Containerised the app with Docker and set up CI with GitHub Actions: every push runs 146 automated tests on Python 3.11 and 3.14 and checks that the image builds and starts.
 
 **Short version (three lines):**
 
 > - Built and deployed StockN, a live NLP app that summarises market news with BART and scores its tone with a fine-tuned RoBERTa.
 > - Raised tone accuracy from 72.0% to 89.3% (macro F1 0.661 to 0.861) with partial fine-tuning on 8,320 finance posts, tested on 2,194 unseen posts.
-> - Cut BART's memory by about 70% with INT8 quantisation, and added automatic hallucination checks for figures and currencies.
+> - Cut BART's memory by about 70% with INT8 quantisation, added hallucination checks, and packaged it with Docker and CI (146 automated tests on every push).
+
+**If there's no room for seven bullets,** keep the pipeline, the fine-tuning, the quantisation and the Docker and CI bullets. They show four different skills.
 
 **Don't claim** that you trained the models from scratch (you fine-tuned RoBERTa's top layers), that it predicts prices, that
-the app's article scores are 89.3% accurate (that figure is for short posts), or that the ROUGE scores are for live news.
+the app's article scores are 89.3% accurate (that figure is for short posts), that the ROUGE scores are for live news, or that the live app runs in Docker.
 
 ### 17.1 Every resume bullet explained
 
@@ -3317,7 +3417,7 @@ It made 234 mistakes. In 123, a good or bad post was called neutral. In 96, a ne
 
 #### Bullet 3: leakage and the bootstrap
 
-> Found and removed train/test leakage by excluding 194 test posts that resembled training data, and confirmed the gain with a paired bootstrap (95% interval: 15.2 to 19.4 points).
+> Found and removed train/test leakage by excluding 194 test posts that resembled training data, and confirmed the gain with a paired bootstrap (95% interval: 15.3 to 19.3 points).
 
 **Say it:** "I checked that the test was honest. Some test posts were also in the training file. I removed the ones I found, and when a review showed that my check had missed some, I fixed it and left out every test post that began like a training post. Then I checked that the
 improvement wasn't just luck in which posts were picked."
@@ -3329,7 +3429,7 @@ improvement wasn't just luck in which posts were picked."
 | **Resembled** | Compared after removing links, tickers and punctuation. Before training, 53 exact copies, repeats and near-copies had been removed too: 9,543 posts became 9,240 |
 | **Paired** | Both models are compared on the same posts |
 | **Bootstrap** | Redrawing the test posts at random many times, to see how much the result moves |
-| **95% interval** | The middle 95% of those results: a gain between 15.2 and 19.4 points |
+| **95% interval** | The middle 95% of those results: a gain between 15.3 and 19.3 points |
 
 **Q: How did you find the leak?**
 I put both files in the same plain form (no links, lower case, words only) and looked for matches. 53 test posts were in the training file too.
@@ -3346,13 +3446,13 @@ cleaner split: 8,165 posts to train on and 903 held back.
 Many posts are templates with a different ending or link. Matching the start catches those, which an exact match would miss. The cost is that a few harmless posts were removed too.
 
 **Q: Explain the bootstrap simply.**
-Imagine writing each of the 2,194 results on a card. Draw 2,194 cards, putting each one back after drawing it, and work out the gain. Do it 2,000 times and look at the middle 95% of the answers.
+Imagine writing each of the 2,194 results on a card. Draw 2,194 cards, putting each one back after drawing it, and work out the gain. Do it 50,000 times and look at the middle 95% of the answers.
 If that range doesn't include zero, luck in choosing the posts doesn't explain the gain.
 
 **Q: What does the interval not cover?**
 Luck in training, because I used one random seed, and other kinds of text, because every post comes from the same source.
 
-**Q: Which gain is 15.2 to 19.4?**
+**Q: Which gain is 15.3 to 19.3?**
 From the ready-made FinBERT to the final RoBERTa: 17.3 points. It fixed 484 mistakes and made 104 new ones.
 
 #### Bullet 4: the summary benchmark
@@ -3421,9 +3521,9 @@ It wasn't needed to fit. RoBERTa takes about 0.5 GB, and the whole app settles a
 In normal use, yes. In a Linux rehearsal limited to 2.7 GB, the first start peaked at 2.2 GB while converting BART, then stayed near 1.4 GB over several briefings. The live app did run out of memory once, though. That led me to a
 bug in how it handled updates, explained in the last part of this section.
 
-#### Bullet 6: the checks and tests
+#### Bullet 6: the hallucination checks
 
-> Added hallucination checks for figures and currencies, backed by 100+ automated tests; the currency check caught all 42 injected errors with no false alarms on 177 summaries.
+> Added hallucination checks for figures and currencies; the currency check caught all 42 injected errors with no false alarms on 177 summaries.
 
 **Say it:** "A summary that invents a number is dangerous in finance. So every figure is compared with the article. Once, the live app changed dollars to pounds and my first check missed it, so I added a second one and tested it by
 swapping currencies on purpose."
@@ -3433,7 +3533,6 @@ swapping currencies on purpose."
 | **Hallucination** | The model writes something the article doesn't say |
 | **Injected errors** | Mistakes I put in on purpose, by swapping currency signs |
 | **False alarm** | A correct summary flagged as wrong |
-| **Automated tests** | Small programs that check the code, run with one command |
 
 **Q: What happens when a check fails?**
 A figure that isn't in the article gets a warning next to the summary. With a wrong currency, the summary isn't used and the article's first two sentences are shown.
@@ -3447,10 +3546,44 @@ A real number attached to the wrong thing, a wrong name, or "rose" instead of "f
 **Q: Does catching 42 of 42 mean it's perfect?**
 No. Those were simple swaps that I made. It shows the check works on the kind of mistake it was built for.
 
+#### Bullet 7: Docker and CI
+
+> Containerised the app with Docker and set up CI with GitHub Actions: every push runs 146 automated tests on Python 3.11 and 3.14 and checks that the image builds and starts.
+
+**Say it:** "I packed the app so it runs the same on any computer with Docker. And each time I push code, GitHub runs all my tests on two versions of Python, builds the image and checks that the page answers. So I find out
+within minutes if a change broke something."
+
+| Words in the bullet | What they mean here |
+|---|---|
+| **Containerised** | Packed with its Python version, packages and code into one Docker image |
+| **CI** | Continuous integration: every change is tested automatically |
+| **GitHub Actions** | GitHub's own service for running such checks |
+| **Every push** | Each time new code is sent to the main branch, and on each pull request |
+| **146 automated tests** | Small programs that check the code, run with one command |
+| **Python 3.11 and 3.14** | The oldest and newest versions the project supports |
+
 **Q: What do the 146 tests cover?**
 Cleaning, filtering, fetching, tone rules, the checks, training helpers, the page itself, and the whole pipeline. The AI models are replaced by simple stand-ins, so the tests are quick and always give the same result.
 
+**Q: Did adding this find any problems?**
+All the tests passed, but running real briefings in the container showed something new: BART's wording isn't identical on Windows and Linux. I ran the 63-article benchmark on both. Only 14 summaries were
+word for word the same, but the ROUGE scores matched within noise (0.449 on Linux, 0.442 on Windows). The tone scores of the sample briefing were identical. I publish the lower figures.
+
+**Q: Is this CI/CD, or only CI?**
+Both parts exist, but they aren't joined. GitHub Actions does the testing. Streamlit does the deployment, whenever the main branch changes. Joining them, so that only tested code goes live, is the next step.
+
+**Q: What would you need to run the image on AWS or Google Cloud?**
+Push the image to a registry, then run it on a service that accepts containers, with at least 3 GB of memory and a disk for `/data`. I haven't done this, so I'd say "it's ready for that", not "it runs there".
+
 #### Questions about the whole project
+
+**Q: Isn't this just a ready-made dataset and a ready-made model?**
+The posts I trained on are a public dataset, but the app itself works on live news. It collects stories from feeds, downloads pages with different layouts, removes junk and repeats, and copes with
+sites that are slow, blocked or broken. And I didn't take the labelled data on trust: I found copies of test posts in the training file and removed them.
+
+**Q: What limits did you have to work within, besides accuracy?**
+Memory, time and cost. The free host gives about 2.7 GB, so I cut BART from 2.3 GB to 0.7 GB and checked that ROUGE didn't drop. A summary took about 1.5 seconds a story on the live host, and a whole briefing usually takes one to
+two minutes. Hosting and news cost nothing. The price of that is a slow start after the app has been asleep, and one briefing at a time.
 
 **Q: What was the hardest part?**
 Keeping it running on a small free server. After one update, the live app went over its memory limit. I repeated real use on Linux and measured each case. Normal use was steady at 1.4 GB, but an update that arrived while a
@@ -3491,6 +3624,7 @@ flowchart TD
     E --> F["6. Fine-tune: it is more accurate"]
     F --> G["7. Live checks: it catches its own mistakes"]
     G --> H["8. Review: its claims hold up"]
+    H --> I["9. Automate: every change is checked"]
 ```
 
 | Stage | Why it was needed | What was done | Result |
@@ -3503,6 +3637,7 @@ flowchart TD
 | **6. Fine-tune** | 72.0% was too low | Leakage check, FinBERT training, then RoBERTa | 86.4%, then 89.3% |
 | **7. Live checks** | Real use shows what tests don't | A reload fix, freed memory, a currency check | An app that survives updates and catches wrong prices |
 | **8. Review** | Fresh eyes find what the author misses | A review of the whole code: 20 findings fixed, a stricter accuracy test, full Economic Times articles | 89.3% that can be defended, and quotes that make sense alone |
+| **9. Automate** | Tests only help if they are run, and the app was tied to one host | GitHub Actions on every push, a Docker image, every published model score checked again | Mistakes show up within minutes, and it can run anywhere |
 
 **Why this order?** Each stage needed the one before it. Without tests, the rebuild could have broken things unnoticed. Without the
 benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone test, nobody would have seen the 72.0%.
@@ -3519,7 +3654,8 @@ benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone
 | Article text | Paragraphs only, with no limit on slow pages | Paragraphs, then JSON-LD, with a limit on time and size |
 | Summary checks | ROUGE against the article | Also figures, their size (million or billion), currencies, and a human-written benchmark |
 | Where it runs | One laptop | Online for anyone, or on a laptop |
-| Tests | None | 146 |
+| Tests | None | 146, run by GitHub on every push |
+| Packaging | Setup by hand | Setup by hand, or one Docker image |
 
 ### 18.3 What changed since the earlier guide
 
@@ -3548,7 +3684,9 @@ benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone
 - A code review with 20 findings, all fixed, including a corrected accuracy (section 9.2, stories 20 to 23).
 - Full text from The Economic Times, and a limit on slow pages (section 9.2, stories 22 and 24).
 - Quotes that name what they are about (section 9.2, story 25).
-- 146 automated tests.
+- 146 automated tests, run by GitHub Actions on every push (section 12).
+- A Docker image (section 12), the reasons behind it (section 8.1, decision 14) and a resume bullet for both (section 17.1).
+- 95% ranges for the tone model worked out again. The largest change was 0.1 points (section 7.6).
 - **This edition:** architecture diagrams and a table of every component (section 4), strengths, weaknesses and alternatives
   of each model (section 3.13), the other options behind each big decision (section 8), the challenges (section 9.1), risks
   (section 11.4), the project's story (this section), the exact fine-tuning method (section 3.14), every method with its proper
@@ -3562,6 +3700,7 @@ benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone
 | 3 December 2026 | Rebuilt pipeline, tests and the first guide |
 | 25 December 2026 | Benchmark, 8-bit model, new news sources, live deployment, redesign as StockN, fine-tuned FinBERT |
 | 26 December 2026 | Fine-tuned RoBERTa replaces FinBERT, currency check, memory fix, a review of the whole code with 20 fixes, full Economic Times articles, clearer quotes, and this extended guide |
+| 27 December 2026 | Automatic tests on GitHub, a Docker image, and all published model scores checked again |
 
 ---
 
@@ -3643,7 +3782,7 @@ an interviewer would use, and where to find it.
 | Compares BART with the first three sentences | An **extractive baseline** (Lead-3) | `benchmark.py` |
 | Compares tone with "always neutral" | A **majority-class baseline** (66.1%) | `benchmark_tone.py` |
 | Counts correct labels, and per label | **Accuracy, precision, recall, F1, macro F1, confusion matrix** | `benchmark_tone.py` |
-| Gives a range around each result | **Percentile bootstrap, 95% confidence interval** (5,000 resamples for ROUGE, 2,000 for accuracy) | `bootstrap_range`, `accuracy_range` |
+| Gives a range around each result | **Percentile bootstrap, 95% confidence interval** (5,000 resamples for ROUGE, 2,000 for each accuracy, 50,000 for the gain between two models) | `bootstrap_range`, `accuracy_range` |
 | Compares two systems on the same items | A **paired** bootstrap | `compare` |
 | Keeps training and test posts apart | **Data leakage prevention** (decontamination) | `clean_split`, `unseen` |
 | Checks how often it is right when very sure | **Accuracy at a confidence threshold**. A full **calibration** study wasn't done | `benchmark_tone.py` |
@@ -3674,6 +3813,11 @@ an interviewer would use, and where to find it.
 | Fixes the exact RoBERTa version and limits package versions | **Version pinning**, for **reproducibility** | `config.py`, `requirements.txt` |
 | Keeps settings and keys out of the code | **Environment-based configuration** and **secret management** | `config.py` |
 | Updates the site after a push | **Continuous deployment** through Streamlit Cloud | section 12 |
+| Packs the app with everything it needs | **Containerisation** with a **Docker image** | `Dockerfile` |
+| Allows only listed files into the image | An **allow-list**, for **secret management** and a small **build context** | `.dockerignore` |
+| Runs the container without admin rights | The **principle of least privilege** | `Dockerfile` |
+| Asks the page every 30 seconds if it is alive | A **health check** | `Dockerfile` |
+| Installs packages before copying the code | **Layer caching** | `Dockerfile` |
 
 ### 19.8 Testing
 
@@ -3686,6 +3830,9 @@ an interviewer would use, and where to find it.
 | Adds a test for each bug found | **Regression tests** |
 | Runs the real page without a browser | A **headless UI test** (Streamlit's `AppTest`) |
 | Tries the deployment inside the host's limits first | A **staging rehearsal** |
+| Runs all tests on every push | **Continuous integration (CI)** with GitHub Actions |
+| Runs them on two versions of Python | A **build matrix** |
+| Starts the Docker image and waits for its page | A **smoke test** |
 
 ### 19.9 Terms you should not use for this project
 
@@ -3704,7 +3851,7 @@ an interviewer would use, and where to find it.
 
 ## 20. Future scope: better models, more users, production
 
-Nothing in this section has been built. It's the plan, with the reason for each step and how to tell whether it worked. In an interview, say
+Apart from the rows marked "Done" in 20.5, nothing in this section has been built. It's the plan, with the reason for each step and how to tell whether it worked. In an interview, say
 "I would" and not "I did".
 
 **The short answer:**
@@ -3806,9 +3953,9 @@ keeps growing. On a processor, 8-bit models are usually the cheapest choice.
 | **Retraining** | A regular schedule, or when drift appears, always compared with the current model on a fixed test set |
 | **Model registry** | Every model version with its data, settings and scores (MLflow, or Hugging Face) |
 | **Safe releases** | Run a new model silently beside the old one (**shadow deployment**), then for a few visitors (**canary release**), with a quick way back (**rollback**) |
-| **CI/CD** | Run all tests on every push, and block a release if tests, accuracy or memory get worse |
-| **Containers** | The same Docker image on a laptop, in testing and in production |
-| **Reliability** | **Health checks**, automatic restarts, time limits, and a **circuit breaker** that stops calling a news source that keeps failing |
+| **CI/CD** | **Done:** all tests on every push. **Next:** block a release if tests, accuracy or memory get worse |
+| **Containers** | **Done:** a Docker image, checked on every push. **Next:** run the same image in production |
+| **Reliability** | **Done:** a health check in the Docker image. **Next:** automatic restarts, time limits, and a **circuit breaker** that stops calling a news source that keeps failing |
 | **Security** | **Rate limiting** for each visitor, HTTPS, keys in a secret manager, dependency updates |
 | **Privacy** | No searches linked to a person, and old logs deleted |
 | **Law** | News licences, clear "not financial advice" wording, and advice from a lawyer before adding signals or charging money |
@@ -3819,7 +3966,7 @@ keeps growing. On a processor, 8-bit models are usually the cheapest choice.
 | Stage | Users | What to do |
 |---|---|---|
 | **Now** | A few at a time | One free server, one briefing at a time |
-| **1. Reliable** | Tens | A small paid server, monitoring, automatic tests on each push, saved history |
+| **1. Reliable** | Tens | A small paid server running the Docker image, monitoring, releases blocked by failed tests (the tests already run), saved history |
 | **2. Fast** | Hundreds | Background processing, a queue and a database, so visitors don't wait |
 | **3. Better** | Hundreds | Labelled news articles, a retrained tone model, claim checking |
 | **4. Large** | Thousands or more | Several workers and API servers, autoscaling, a licensed news source, a new front end |
@@ -3853,4 +4000,4 @@ Test it offline against the current one, run it silently on live articles, give 
 I'd test it on the same benchmark, with the same fact checks, and compare the cost of each briefing. If I processed each article only once, the cost might be acceptable. I wouldn't switch only because it's newer.
 
 **Q: What would you do first with one month and a small budget?**
-Move to a server with more memory, add monitoring and automatic tests, process articles in the background, and label 300 articles.
+Move to a server with more memory, add monitoring, let failed tests block a release, process articles in the background, and label 300 articles.
