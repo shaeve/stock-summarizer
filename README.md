@@ -159,7 +159,8 @@ flowchart LR
 | Quotes from both sides | A buy or sell signal | A quote can be checked. A signal would be a guess |
 
 The [project guide](docs/PROJECT_GUIDE.md) has the full report: diagrams of every part, the other options for each decision,
-trade-offs, challenges, strengths and weaknesses of the models, and interview questions.
+trade-offs, challenges, strengths and weaknesses of the models, interview questions, and
+[every method with its proper name](docs/PROJECT_GUIDE.md#19-every-method-used-with-its-proper-name).
 
 ### The files
 
@@ -232,13 +233,33 @@ The model in the app, label by label:
    better than it is. Those, near-copies and repeats were removed, leaving 8,320 posts to train on and 920 held back.
 4. **Fine-tuned FinBERT's top 4 layers: 86.3%.** The lower layers stayed frozen and ran just once, so it took about 20
    minutes on a laptop processor.
-5. **Changed the base model to RoBERTa: 89.6%.** RoBERTa learned from much more text than FinBERT's base model did. Its top 6
+5. **Changed the base model to RoBERTa and trained more layers: 89.6%.** RoBERTa learned from much more text than FinBERT's base model did. Its top 6
    of 12 layers were trained on the same posts, in about 90 minutes.
 6. **Chose fairly.** Each time, the best round was picked on the held-back posts, never on the test posts. For RoBERTa that
    was round 2 of 5. Later rounds scored lower because it had started to memorise.
 7. **Kept it small.** Only the trained layers are stored: one 86 MB file in [`model/`](model/), laid over the original.
 
-What this doesn't show:
+### The fine-tuning method
+
+**Supervised partial fine-tuning (layer freezing)** of RoBERTa-base for three-class sequence classification:
+
+| Part | What was used |
+|---|---|
+| Frozen | Embeddings and the lower 6 of 12 encoder layers. Their output was computed once and reused (feature caching) |
+| Trained | The top 6 layers and a new classification head: 43.1 of 124.6 million weights |
+| Loss and optimiser | Cross-entropy, AdamW with weight decay 0.01 |
+| Learning rates | 0.00003 for the layers, 0.0001 for the head (discriminative learning rates) |
+| Schedule | Linear warm-up for 10% of the 1,300 steps, then linear decay to zero |
+| Against overfitting | Frozen layers, 10% dropout, weight decay, gradient clipping at 1.0 |
+| Batches | 32 posts of similar length, dynamic padding, up to 96 tokens |
+| Data split | 8,320 train, 920 validation, 2,388 test. Posts that start alike stay on the same side (grouped split) |
+| Choosing the round | Best validation macro F1 out of 5 epochs: epoch 2 |
+| Stored as | The trained layers only, in FP16 (86 MB) |
+
+LoRA, full fine-tuning and a hyperparameter search were not used. BART was not fine-tuned: it was reduced to 8 bits with post-training
+INT8 quantisation (symmetric, per row). The [guide](docs/PROJECT_GUIDE.md#314-fine-tuning-the-exact-method-used) explains each choice.
+
+What the accuracy doesn't show:
 
 * **It is not the accuracy of a whole briefing.** The posts are short and informal, while the app averages several sentences of
   a news article. No labelled set matches that.

@@ -14,6 +14,8 @@ likely to be asked.
 | A quick overview | Sections 1 and 2 |
 | How everything fits together, with diagrams | Section 4 |
 | Why each model was chosen, and its weak points | Section 3.13 |
+| Exactly how the tone model was fine-tuned | Section 3.14 |
+| Every method and its proper name, for quick revision | Section 19 |
 | Decisions, other options and trade-offs | Section 8 |
 | Challenges and bugs | Section 9 |
 | Results and what they mean | Sections 7 and 10 |
@@ -41,6 +43,7 @@ likely to be asked.
    - 3.11 How text is generated: greedy and beam search
    - 3.12 Quantisation: making a model smaller
    - [3.13 The models compared: strengths, weaknesses and alternatives](#313-the-models-compared-strengths-weaknesses-and-alternatives)
+   - [3.14 Fine-tuning: the exact method used](#314-fine-tuning-the-exact-method-used)
 4. [Architecture: the whole pipeline](#4-architecture-the-whole-pipeline)
    - [4.1 The big picture](#41-the-big-picture)
    - [4.3 Every component: what it does and what it connects to](#43-every-component-what-it-does-and-what-it-connects-to)
@@ -64,6 +67,7 @@ likely to be asked.
 16. [The design of the web page](#16-the-design-of-the-web-page)
 17. [Presenting the project](#17-presenting-the-project)
 18. [The story of the project: what was done and why](#18-the-story-of-the-project-what-was-done-and-why)
+19. [Every method used, with its proper name](#19-every-method-used-with-its-proper-name)
 
 ---
 
@@ -414,7 +418,8 @@ parameters including a larger vocabulary, but better training:
 
 **Why does it beat FinBERT here?** Both were fine-tuned on the same 8,320 posts. RoBERTa's better general English mattered
 more than FinBERT's early start in finance, because the finance part could be learned from the posts. That is the likely
-reason. What was measured is only that it scores 3.3 points higher.
+reason, not a proven one: the RoBERTa run also trained more layers (6 instead of 4) for one more round. What was measured is that this
+setup scores 3.3 points higher.
 
 **Important design consequence:** the model was trained on **short posts**, about a sentence each. So
 the project scores each sentence separately and averages, instead of feeding a
@@ -474,6 +479,15 @@ The values come back slightly wrong. A big network usually tolerates that, becau
 errors in both directions mostly cancel out. "Usually" isn't proof, so the project measured it: the 8-bit
 and full-precision models score the same on the benchmark within noise (section 10).
 
+**Its full name** is **post-training INT8 quantisation, symmetric and per row**:
+
+- **Post-training:** done after training, with no further learning. The alternative, *quantisation-aware training*, trains the model to expect the rounding.
+- **INT8:** 8-bit whole numbers. Other choices are FP16 (half the size, tiny loss) and INT4 (smaller again, more loss).
+- **Symmetric:** zero stays exactly zero, and the range is the same on both sides.
+- **Per row:** each row of a weight matrix gets its own scale (127 divided by its largest value), so one large weight doesn't spoil the accuracy of the others.
+
+Only the weights are stored in 8 bits. The numbers flowing through the model are converted on the fly while it runs.
+
 **CTranslate2** is the engine that runs the 8-bit model. It is written in C++ for running transformers on
 ordinary processors.
 
@@ -528,6 +542,83 @@ and their licence. If an interviewer asks, say which is which.
 Summarising means **writing** and tone means **choosing** one of three labels. BART has a part that writes (the decoder), and RoBERTa
 doesn't. RoBERTa is smaller, quick to run on many sentences at once, and gives a clear probability for each label. Two
 specialists can also be tested and replaced separately. That's how the tone model was changed twice without touching the summaries.
+
+### 3.14 Fine-tuning: the exact method used
+
+**In one sentence:** supervised **partial fine-tuning** (also called **layer freezing**) of RoBERTa-base for three-class sequence
+classification. The embeddings and the lower 6 encoder layers were frozen; the top 6 and a new classification head were trained.
+
+#### The kinds of fine-tuning, and where this one fits
+
+| Method | What is trained | Used here? |
+|---|---|---|
+| **Feature extraction** (linear probing) | Only a new classifier; the whole model is frozen | No |
+| **Partial fine-tuning** (layer freezing) | The top layers and a new classifier | **Yes.** RoBERTa: top 6 of 12. FinBERT earlier: top 4 of 12 |
+| **Full fine-tuning** | Every weight | No: much slower without a graphics card, and easier to overfit |
+| **LoRA, adapters** (parameter-efficient fine-tuning, PEFT) | Small extra matrices; the original weights stay fixed | No |
+| **QLoRA** | LoRA on top of a 4-bit model | No: it's meant for very large models |
+| **Gradual unfreezing** | More layers are unlocked as training goes on | No: here the same layers stayed frozen throughout |
+| **Domain-adaptive pre-training** | More "fill in the blank" training on finance text, without labels | Not by this project. FinBERT's authors did it |
+| **Instruction tuning, RLHF** | Teaching a chat model to follow instructions or preferences | No: this is a classifier, not a chat model |
+
+Partial fine-tuning also trains fewer weights than full fine-tuning, but it isn't usually called PEFT. That name normally means
+methods such as LoRA and adapters.
+
+#### The full recipe
+
+| Setting | Value | Proper name, and why |
+|---|---|---|
+| Base model | `FacebookAI/roberta-base`, one fixed version | A **pre-trained checkpoint**, pinned so the result can be repeated |
+| Task | One of 3 labels for each post | **Single-label multi-class sequence classification** |
+| Trained | 43,120,131 of 124,647,939 weights (34.6%) | **Partial fine-tuning** |
+| New part | Dropout, 768 to 768 with tanh, dropout, 768 to 3: 592,899 weights | A **classification head** on the `<s>` token, **randomly initialised** |
+| Data | 8,320 posts to train, 920 to validate, 2,388 to test | A **hold-out split**, not cross-validation |
+| How it was split | Posts with the same first six words stay on the same side | A **grouped split**, which prevents leakage |
+| Input | The post as written, links and tickers included, cut at 96 tokens | **Truncation.** The middle post has 25 tokens, and only one was cut |
+| Padding | To the longest post in each batch | **Dynamic padding** with an **attention mask** |
+| Batching | 32 posts of similar length | **Mini-batches** with **length bucketing** |
+| Loss | Cross-entropy | The usual loss for choosing one of several classes |
+| Optimiser | AdamW | Adam with **decoupled weight decay** |
+| Learning rates | 0.00003 for the layers, 0.0001 for the head | **Discriminative learning rates**: the head starts from nothing, so it takes bigger steps |
+| Schedule | Rises for the first 10% of steps (130 of 1,300), then falls in a straight line to zero | **Linear warm-up and linear decay** |
+| Weight decay | 0.01 | **Regularisation**: discourages very large weights |
+| Dropout | 10%, in the trained part only | **Regularisation**: switches off random connections so the model can't lean on a few |
+| Gradient clipping | Total size limited to 1.0 | **Gradient norm clipping**: one odd batch can't cause a huge step |
+| Length | 5 rounds of 260 steps | 5 **epochs** |
+| Which round is kept | The one with the best held-back macro F1: round 2 | **Best-checkpoint selection** |
+| Saved as | Only the trained part, in 16-bit numbers: 86 MB | **Half precision (FP16)**, turned back to 32-bit when loaded |
+| Hardware | A laptop processor, about 90 minutes | No graphics card, and 32-bit training (no mixed precision) |
+
+**What one training step does:**
+
+1. Take 32 posts. Their output from the frozen layers has already been worked out.
+2. **Forward pass:** run them through the top 6 layers and the head, which gives 3 logits for each post.
+3. **Loss:** cross-entropy compares the logits with the human labels.
+4. **Backpropagation:** work out how each of the 43 million weights should change to lower the loss.
+5. **Clip** the gradients, let **AdamW** update the weights, move the learning rate along its **schedule**, and set the gradients back to zero.
+
+**The trick that made a laptop enough: feature caching.** A frozen layer gives the same output every time. So the lower 6 layers ran
+once for each post, with dropout off, and their output was kept in memory in half precision. Only the top half ran in every
+round. Before training, the code checks that the two halves together give the same answer as the whole model.
+
+**Why keep the best round and not simply the last?** Training loss kept falling (0.543 to 0.047) while the held-back macro F1 peaked at 0.892 in
+round 2. This is close to **early stopping**, but not identical: early stopping would have ended the training, while here all five rounds
+ran and the best one was kept.
+
+**The earlier FinBERT attempt** used the same method with slightly different settings: the top 4 layers plus FinBERT's own pooler and classifier, 4 rounds, and
+one learning rate of 0.00003 for everything, because its classifier was already trained.
+
+#### What wasn't done, so you don't claim it
+
+| Not done | What to say |
+|---|---|
+| Hyperparameter search | The settings are common starting values for BERT-size models, not the result of a grid search |
+| K-fold cross-validation | One held-back set was used, because each run took about 90 minutes |
+| Several random seeds | One seed (0). The bootstrap covers luck in the test posts, not luck in training |
+| Class weights or oversampling | 64.7% of the training posts are neutral. Macro F1 was used to pick the round, so that small classes counted equally |
+| Data augmentation | Only the original posts were used |
+| Fine-tuning BART | It is used as its authors trained it, then quantised |
+| Fine-tuning for whole articles | The training texts are short posts |
 
 ---
 
@@ -1483,6 +1574,33 @@ Why stub the models in tests? Tests should be fast and test **your logic**
 (filtering, alignment, aggregation), not Hugging Face's models. The real models were
 checked with full runs (section 10).
 
+### Small helpers and remaining settings
+
+These are short, but listed so that no part of the code is a surprise.
+
+| Name | File | What it does |
+|---|---|---|
+| `fetch_free_news` | `fetch_news.py` | Runs the keyless route: RSS first, GDELT to top up a company search |
+| `_download_feed`, `_plain` | `fetch_news.py` | Download one feed safely; strip HTML from its text |
+| `_as_article` | `preprocess.py` | Lets the filter accept plain text as well as article dicts |
+| `_generation_limits` | `summarizer.py` | The length budget for a summary |
+| `_load_torch` | `summarizer.py` | Loads full-precision BART, for the optional PyTorch back end |
+| `analyze_sentiment` | `sentiment.py` | Scores a single text |
+| `report_store` | `app.py` | Keeps one shared `ReportStore` for all visitors |
+| `_fmt` | `daily_summary.py` | Formats a score, or "n/a" |
+| `_dot`, `_finish` | `ui.py` | The coloured square beside a label; the shared look of the charts |
+| `load_samples` | both benchmarks | Loads the test texts and their human answers |
+| `score_all`, `mean_scores` | `benchmark.py` | ROUGE for each article; the averages |
+| `start_of` | `train_tone.py` | The first six words of a post, used to find near-copies and to group the split |
+
+| Setting | Value | What it does |
+|---|---|---|
+| `TONE_BASE` | `FacebookAI/roberta-base` | The model that was fine-tuned |
+| `TONE_LAYERS` | the file in `model/` | Where the trained layers are |
+| `TONE_LABELS` | negative, positive, neutral | The label order used in training. A wrong order would swap good and bad |
+| `CONVERTED_MODEL_DIR` | `~/.cache/stock_summarizer` | Where the 8-bit BART is kept |
+| `SUMMARY_MIN_TOKENS` | 30 | Shortest summary, in tokens |
+
 ### Other files
 
 | File | Purpose |
@@ -1722,7 +1840,7 @@ Most of the gain is in the last row: it stopped seeing good or bad news in plain
    stay on the same side.
 6. **First try, FinBERT's top 4 layers: 86.3%.** Its best held-back score was 86.6% in round 3. More rounds made it worse, so
    more of the same training wouldn't help.
-7. **Second try, a stronger base model.** RoBERTa's lower 6 layers stayed frozen. The top 6 and a new classifier were
+7. **Second try, a stronger base model.** The method is **partial fine-tuning** (section 3.14 has every setting). RoBERTa's lower 6 layers stayed frozen. The top 6 and a new classifier were
    trained: about 43 million of 125 million weights. Settings: cross-entropy loss, AdamW, a learning rate of 0.00003 (0.0001
    for the classifier, which starts from nothing), a warm-up, and batches of 32. About 90 minutes on a laptop processor that
    was also busy with other work.
@@ -1878,7 +1996,7 @@ project that must match one exact version of RoBERTa.
 | All 12 layers | The most freedom | Much slower without a graphics card, and easier to overfit |
 | LoRA (small add-on weights) | A tiny file | One more library, and little saving here, because the lower half is already skipped |
 
-**Chosen:** the top 6, because it could be finished on a laptop. The other amounts weren't tested, so 6 isn't proven to be the best number.
+**Chosen:** the top 6, called **partial fine-tuning** (exact recipe in section 3.14), because it could be finished on a laptop. The other amounts weren't tested, so 6 isn't proven to be the best number.
 
 #### 7. Where should the trained layers be stored?
 
@@ -2688,6 +2806,63 @@ the averages. For ROUGE-1 it is +0.011 to +0.064. It doesn't include zero, so th
 Enough to show that BART beats Lead-3 on this kind of text, not enough for a precise size of the gap. That's why
 I report the range and not only the average.
 
+### Fine-tuning in depth
+
+**Q: Is RoBERTa better than FinBERT, then?**
+In my two runs it scored 3.3 points higher, and the bootstrap says that isn't luck in the test posts. But the runs weren't identical: 6 layers and 5 rounds for RoBERTa, 4 and 4
+for FinBERT. So I'd say my RoBERTa setup beat my FinBERT setup, not that RoBERTa is always better.
+
+**Q: Which fine-tuning method did you use?**
+Supervised partial fine-tuning, also called layer freezing. I froze the embeddings and the lower 6 of RoBERTa's 12 encoder layers, and trained the
+top 6 with a new classification head: 43 of 125 million weights. The loss was cross-entropy and the optimiser AdamW.
+
+**Q: Why not LoRA?**
+LoRA mainly saves memory when a model is too large to train directly. RoBERTa-base isn't. Freezing the lower half gave me something LoRA
+doesn't: I could compute that half once and reuse it, which mattered most on a laptop. I didn't test LoRA, so I can't say which would score higher.
+
+**Q: Why not train the whole model?**
+Every layer would have to run forwards and backwards in every round, which is far slower on a processor. With 8,320 posts there's also more risk
+of overfitting. I haven't measured whether it would score better.
+
+**Q: What learning rate did you use, and why two?**
+0.00003 for the pre-trained layers and 0.0001 for the head. These are called discriminative learning rates. The layers already hold useful
+knowledge, so they should change gently. The head starts with random weights, so it needs larger steps.
+
+**Q: Why warm-up and decay?**
+At the start, the random head gives large and noisy gradients, and a high learning rate could damage the pre-trained layers. Warm-up starts small. Decay
+makes smaller steps near the end, so the model settles. I used 130 warm-up steps out of 1,300.
+
+**Q: What is AdamW, and how is it different from Adam?**
+Adam gives each weight its own step size, based on its recent gradients. AdamW applies weight decay separately from that step, so the decay works as
+intended. It's the usual choice for transformers.
+
+**Q: How did you prevent overfitting?**
+Five ways: frozen layers, 10% dropout, weight decay of 0.01, few epochs, and keeping the round with the best held-back score. I could see overfitting
+begin after round 2, when training loss kept falling but held-back F1 dropped.
+
+**Q: What are gradient clipping and vanishing or exploding gradients?**
+Gradients can grow very large or shrink to almost nothing as they pass back through many layers. Clipping limits their total size to 1.0, which
+stops one unusual batch from causing a huge change. Residual connections and layer normalisation help against vanishing gradients.
+
+**Q: Your classes are unbalanced. What did you do about it?**
+About 65% of the posts are neutral. I didn't weight the classes. I reported macro F1 as well as accuracy, picked the best round by macro F1, and checked each
+label separately. Class weights would be a fair next experiment, since recall is lowest for the negative class at 0.816.
+
+**Q: Did you tune the hyperparameters?**
+No systematic search. I made two attempts, FinBERT and then RoBERTa, with common starting values. The second also trained more layers and used a separate rate for the head. I'd be careful to tune only on the held-back
+posts, never on the test set.
+
+**Q: What does the classification head look like?**
+It takes RoBERTa's 768 numbers for the first token, `<s>`, passes them through a 768-wide layer with tanh, applies dropout, and maps them to 3 logits. Softmax turns those into probabilities.
+
+**Q: What kind of quantisation did you use for BART?**
+Post-training INT8 quantisation: symmetric, with one scale for each row of a weight matrix. No retraining was needed. Quantisation-aware training is the
+alternative, and it's only worth the effort if quality drops, which the benchmark didn't show.
+
+**Q: Which precision did you use where?**
+BART's weights are 8-bit. RoBERTa was trained and runs in 32-bit. Its trained layers are stored in 16-bit to halve the file, and turned back to 32-bit when loaded. The test gave the
+same 2,388 answers afterwards.
+
 ### Reflection
 
 **Q: What was the hardest part?**
@@ -2710,59 +2885,91 @@ the output is trustworthy.
 
 | Term | Meaning |
 |---|---|
+| **Ablation** | Changing one part and measuring the effect |
 | **Abstractive summarisation** | Writing new sentences to summarise |
+| **AdamW** | Optimiser that adapts each weight's step and applies weight decay separately |
 | **Attention** | Mechanism letting each token weigh information from other tokens |
+| **Attention mask** | Tells the model which tokens are padding and should be ignored |
+| **Backpropagation** | Working out how each weight affected the loss, from the output back to the input |
 | **BART** | Encoder-decoder transformer pre-trained by denoising; used for summaries |
 | **Batch** | Several inputs processed in one forward pass |
 | **Beam search** | Decoding that keeps the k best partial outputs at each step |
 | **BERT** | Encoder-only transformer pre-trained with masked language modelling |
 | **Bootstrap** | Resampling your own results many times to see how much an average could vary |
 | **BPE** | Byte-Pair Encoding, the subword tokenisation of BART and RoBERTa |
+| **Checkpoint** | A saved set of model weights |
+| **Classification head** | The small layers on top of a model that turn its output into labels |
+| **Class imbalance** | When some labels are much more common than others |
 | **[CLS]** | BERT's special first token; its output is used for classification |
 | **Compression** | Summary length ÷ source length |
 | **Confidence** | Probability of the predicted class |
+| **Confidence interval** | A range that likely contains the true value |
+| **Confusion matrix** | Table of true labels against predicted labels |
 | **Contextual embedding** | A token vector that depends on the surrounding words |
-| **CTranslate2** | C++ engine that runs transformers quickly on ordinary processors |
 | **Cross-attention** | Decoder attending to the encoder's outputs |
 | **Cross-entropy** | Loss function used to train classifiers and language models |
+| **Cross-site scripting (XSS)** | An attack that hides code in text shown on a web page |
+| **CTranslate2** | C++ engine that runs transformers quickly on ordinary processors |
+| **Data leakage** | Test examples slipping into the training data, which makes a score look too good |
 | **Deduplication** | Removing near-identical articles |
+| **Discriminative learning rates** | Different learning rates for different parts of a model |
+| **Domain shift** | When a model meets text unlike what it was trained on |
+| **Dropout** | Switching off random connections in training to reduce overfitting |
+| **Early stopping** | Ending training when the held-back score stops improving |
 | **Embedding** | Vector representation of a token |
 | **Encoder / decoder** | Reads input into vectors / generates output tokens |
+| **Epoch** | One pass through all the training examples |
 | **Extractive summarisation** | Copying the most important sentences |
 | **F1 / F-measure** | Harmonic mean of precision and recall |
-| **Data leakage** | Test examples slipping into the training data, which makes a score look too good |
-| **Domain shift** | When a model meets text unlike what it was trained on |
-| **Fine-tuning** | Further training a pre-trained model on a specific task |
-| **FinBERT** | BERT adapted to financial text for 3-class sentiment; this project's first tone model |
 | **Financial PhraseBank** | Labelled financial sentences used to train FinBERT |
-| **GIL** | Python's Global Interpreter Lock; released during I/O, so threads help with downloads |
+| **FinBERT** | BERT adapted to financial text for 3-class sentiment; this project's first tone model |
+| **Fine-tuning** | Further training a pre-trained model on a specific task |
+| **FP16 / INT8** | 16-bit decimal / 8-bit whole number formats for weights |
 | **GDELT** | Free index of world news, used here for company searches |
+| **GIL** | Python's Global Interpreter Lock; released during I/O, so threads help with downloads |
+| **Gradient clipping** | Limiting the size of gradients so one batch can't cause a huge step |
 | **Hallucination** | Generated content not supported by the source |
+| **Hold-out split** | Setting aside data for validation and testing |
+| **Hyperparameter** | A setting chosen before training, such as the learning rate |
 | **Inference** | Using a trained model to make predictions |
 | **Jaccard similarity** | Intersection ÷ union of two sets |
-| **Lead-3** | Baseline summary: the first three sentences |
-| **Logits** | Raw model scores before softmax |
+| **Layer freezing** | Keeping some layers unchanged during fine-tuning |
 | **LCS** | Longest common subsequence (used by ROUGE-L) |
+| **Lead-3** | Baseline summary: the first three sentences |
+| **Learning rate** | How large a step each update takes |
+| **Length bucketing** | Batching texts of similar length to waste less padding |
+| **Logits** | Raw model scores before softmax |
+| **LoRA** | Fine-tuning small added matrices instead of the original weights; not used here |
+| **Macro F1** | The plain average of the F1 scores of all classes |
 | **Multi-head attention** | Several attention operations in parallel |
 | **Net score** | P(positive) − P(negative), from −1 to +1 |
+| **N-gram blocking** | Forbidding repeated runs of n tokens while generating |
 | **Novel bigrams** | Share of summary word pairs not in the source |
 | **Number faithfulness** | Share of summary numbers found in the source |
-| **Pre-training** | Self-supervised training on a large general corpus |
+| **Overfitting** | Memorising the training examples instead of learning the pattern |
+| **Partial fine-tuning** | Training only some layers of a pre-trained model; the method used here |
+| **PEFT** | Parameter-efficient fine-tuning, such as LoRA and adapters |
 | **Precision / recall** | Correct share of output / covered share of reference |
+| **Pre-training** | Self-supervised training on a large general corpus |
 | **Quantisation** | Storing weights with fewer bits to save memory |
-| **ROUGE** | Overlap-based summarisation metric (ROUGE-1, -2, -L) |
+| **Regularisation** | Anything that discourages overfitting, such as dropout and weight decay |
 | **RoBERTa** | BERT's design with better training and more text; this project's tone model, fine-tuned |
+| **ROUGE** | Overlap-based summarisation metric (ROUGE-1, -2, -L) |
 | **RSS** | A list of a site's newest stories, published for programs to read |
 | **Self-attention** | Attention where a sequence attends to itself |
 | **Seq2seq** | Model mapping an input sequence to an output sequence |
 | **Shingle** | A run of n consecutive words |
 | **Softmax** | Turns logits into probabilities that sum to 1 |
 | **Stemming** | Reducing words to a root form so variants match |
-| **Tone candle** | This app's chart mark: a story's tone (bar) and its sentence range (line) |
 | **Token / tokenisation** | Subword unit / splitting text into them |
+| **Tone candle** | This app's chart mark: a story's tone (bar) and its sentence range (line) |
 | **Transfer learning** | Reusing a model trained on one task for another |
 | **Transformer** | Neural architecture built on self-attention |
 | **Truncation** | Cutting input to the model's maximum length |
+| **TTL cache** | Stored results that expire after a set time |
+| **Validation set** | Held-back data for choosing between versions, separate from the test set |
+| **Warm-up** | Raising the learning rate gradually at the start of training |
+| **Weight decay** | Pulling weights slightly towards zero to reduce overfitting |
 | **WordPiece** | BERT's subword tokenisation |
 
 ---
@@ -2849,16 +3056,18 @@ neutral `#8E9490`. The green and red pass a colour-blindness check.
 > **StockN: AI stock news briefings** | Python, PyTorch, Hugging Face Transformers, CTranslate2, Streamlit, pytest
 > Live: stockn.streamlit.app | Code: github.com/shaeve/stock-summarizer
 >
-> - Built and deployed a web app that turns live market news into a one-page briefing, using BART for summaries and RoBERTa sentence scores to set good and bad evidence side by side.
-> - Fine-tuned RoBERTa on 8,320 labelled finance posts to 89.6% accuracy and 0.865 macro F1 on 2,388 unseen posts, up from 72.5% and 0.668 with a ready-made FinBERT, after removing train/test leakage.
-> - Benchmarked BART on 63 finance-related CNN/DailyMail articles: ROUGE-1/2/L of 0.442/0.237/0.330 against 0.405/0.201/0.269 for a Lead-3 baseline, with 95% bootstrap ranges above zero on all three.
-> - Cut BART's memory from 2.3 GB to 0.7 GB with 8-bit quantisation and no measurable ROUGE loss, fitting both models on a free 2.7 GB host.
-> - Added checks for invented figures and wrong currencies in AI summaries, backed by 72 automated tests; the currency check caught all 42 planted errors with no false alarms on 177 summaries.
+> - Built and deployed an end-to-end NLP pipeline that turns live market news into a one-page briefing: concurrent scraping, rule-based filtering, near-duplicate removal, BART abstractive summarisation and RoBERTa sentiment analysis.
+> - Fine-tuned RoBERTa on 8,320 labelled finance posts by partial fine-tuning (6 of 12 encoder layers frozen, discriminative learning rates, AdamW with warm-up), raising accuracy from 72.5% (ready-made FinBERT) to 89.6% and macro F1 from 0.668 to 0.865 on 2,388 unseen posts.
+> - Prevented train/test leakage with duplicate removal and a grouped split, and confirmed the gain with a paired bootstrap (95% interval: 15.2 to 18.9 points).
+> - Benchmarked BART against a Lead-3 baseline on 63 finance-related CNN/DailyMail articles: ROUGE-1/2/L of 0.442/0.237/0.330 vs 0.405/0.201/0.269.
+> - Cut BART's memory from 2.3 GB to 0.7 GB with post-training INT8 quantisation and no measurable ROUGE loss, fitting both models on a free 2.7 GB host.
+> - Added hallucination checks for figures and currencies, backed by 72 automated tests; the currency check caught all 42 injected errors with no false alarms on 177 summaries.
 
-**Short version (two lines):**
+**Short version (three lines):**
 
-> - Built and deployed StockN, a live app that summarises market news with BART and scores its tone with a RoBERTa model I fine-tuned to 89.6% accuracy (from 72.5%) on 2,388 unseen finance posts.
-> - Cut model memory by about 70% with 8-bit quantisation to run on a free host, and added automatic checks that catch wrong figures and currencies in AI summaries.
+> - Built and deployed StockN, a live NLP app that summarises market news with BART and scores its tone with a fine-tuned RoBERTa.
+> - Raised tone accuracy from 72.5% to 89.6% (macro F1 0.668 to 0.865) with partial fine-tuning on 8,320 finance posts, tested on 2,388 unseen posts.
+> - Cut BART's memory by about 70% with INT8 quantisation, and added automatic hallucination checks for figures and currencies.
 
 **Don't claim** that you trained the models from scratch (you fine-tuned RoBERTa's top layers), that it predicts prices, that
 the app's article scores are 89.6% accurate (that figure is for short posts), or that the ROUGE scores are for live news.
@@ -2941,7 +3150,8 @@ benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone
 - 72 automated tests.
 - **This edition:** architecture diagrams and a table of every component (section 4), strengths, weaknesses and alternatives
   of each model (section 3.13), the other options behind each big decision (section 8), the challenges (section 9.1), risks
-  (section 11.4) and the project's story (this section).
+  (section 11.4), the project's story (this section), the exact fine-tuning method (section 3.14) and every method with its proper
+  name (section 19).
 
 ### 18.4 Timeline
 
@@ -2951,3 +3161,133 @@ benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone
 | 3 December 2026 | Rebuilt pipeline, tests and the first guide |
 | 25 December 2026 | Benchmark, 8-bit model, new news sources, live deployment, redesign as StockN, fine-tuned FinBERT |
 | 26 December 2026 | Fine-tuned RoBERTa replaces FinBERT, currency check, and this extended guide |
+---
+
+## 19. Every method used, with its proper name
+
+This is the list to revise the night before. It follows the data from start to finish. Each row gives what the project does in plain words, the term
+an interviewer would use, and where to find it.
+
+### 19.1 Collecting the news
+
+| What it does | Proper term | Where |
+|---|---|---|
+| Fetches, cleans and stores news in fixed steps | An **ETL-style pipeline** (extract, transform, load) | `pipeline.py` |
+| Reads news lists that sites publish for programs | **RSS**, parsed as **XML** | `fetch_news.py` |
+| Pulls the article text out of a web page | **Web scraping** with **HTML parsing** (BeautifulSoup) | `fetch_full_article` |
+| Finds the main text by tag and paragraph length | **Heuristic content extraction** | `fetch_full_article` |
+| Downloads 8 pages at once | **I/O-bound concurrency** with a **thread pool** | `scrape_items` |
+| Takes one story from each feed in turn | **Round-robin** merging | `fetch_rss_items` |
+| Waits 8, then 12 seconds when GDELT is busy | **Retry with increasing back-off** after **HTTP 429** (rate limiting) | `fetch_gdelt_items` |
+| Uses the short description when a page fails | **Graceful degradation**, or a **fallback** | `scrape_items` |
+| Finds the company's name as a whole word, with a check on capitals | **Rule-based entity matching** (not named entity recognition) | `_mentions` |
+
+### 19.2 Cleaning and filtering
+
+| What it does | Proper term | Where |
+|---|---|---|
+| Fixes `&amp;`, spaces and leftovers | **Text normalisation** | `clean_text` |
+| Splits text at full stops with a pattern | **Rule-based sentence segmentation** | `split_sentences` |
+| Drops cookie and sign-up lines | **Boilerplate removal** | `strip_boilerplate` |
+| Matches whole words only | **Regular expressions** with **lookbehind and lookahead** | `_compile` |
+| Decides if a story is market news | A **rule-based classifier** (keyword heuristics) | `is_financial_news` |
+| Counts "share" and "shares" once | Light **singularisation** (not full stemming) | `_singular` |
+| Finds copies of the same story | **Near-duplicate detection**: **word 3-gram shingles** and **Jaccard similarity**, threshold 0.5 | `deduplicate` |
+
+### 19.3 Summarising
+
+| What it does | Proper term | Where |
+|---|---|---|
+| Writes a short version in new sentences | **Single-document abstractive summarisation** | `summarizer.py` |
+| Uses BART as it was published | **Inference with a pre-trained, already fine-tuned checkpoint** | `load_summarizer` |
+| Splits text into pieces | **Subword tokenisation** (byte-level BPE) | the tokenizer |
+| Cuts the article at 1,024 tokens | **Token-level truncation** | `generate` |
+| Keeps the 4 best drafts while writing | **Beam search**, a **deterministic decoding** method, width 4 | `generate` |
+| Discourages very short summaries | **Length penalty** (2.0) | `generate` |
+| Never repeats three tokens in a row | **N-gram blocking** (`no_repeat_ngram_size=3`) | `generate` |
+| Begins every summary with `<s>` | **Forced decoder prefix** (`target_prefix`) | `CTranslate2Bart` |
+| Stores weights as 8-bit whole numbers | **Post-training quantisation**: INT8, symmetric, one scale for each row (section 3.12) | `convert_model.py` |
+| Uses the first sentences if BART fails | **Extractive fallback** (Lead-2) | `lead_sentences` |
+
+### 19.4 Scoring the tone
+
+| What it does | Proper term | Where |
+|---|---|---|
+| Labels text positive, negative or neutral | **Sentiment analysis**, a **multi-class text classification** task | `sentiment.py` |
+| Teaches RoBERTa from labelled posts | **Supervised partial fine-tuning**, a form of **transfer learning** (section 3.14) | `train_tone.py` |
+| Turns raw scores into probabilities | **Softmax** over **logits** | `score_sentences` |
+| Scores 16 sentences together | **Batched inference** with padding and an attention mask | `score_sentences` |
+| Averages the sentences, headline counted twice | **Weighted averaging of probabilities**, similar to **soft voting** | `aggregate` |
+| Positive minus negative | A **net sentiment** (polarity) score from -1 to +1 | `aggregate` |
+| Skips "inflation rose" as good news | **Rule-based post-processing** | `quotable` |
+
+### 19.5 Turning scores into a briefing
+
+| What it does | Proper term | Where |
+|---|---|---|
+| Averages the stories into one mood | **Aggregation** with fixed **thresholds** | `_mood` |
+| Tags each story with sectors | **Keyword-based multi-label tagging** | `detect_sectors` |
+| Quotes the clearest sentence on each side | **Extractive evidence selection** | `before_you_decide` |
+| Shows what to be careful about | **Uncertainty communication**, based on rules | `before_you_decide` |
+
+### 19.6 Measuring quality
+
+| What it does | Proper term | Where |
+|---|---|---|
+| Compares BART with human-written summaries | **Reference-based evaluation** with ROUGE-1, ROUGE-2 and ROUGE-L (F1, with stemming) | `benchmark.py` |
+| Compares BART with the first three sentences | An **extractive baseline** (Lead-3) | `benchmark.py` |
+| Compares tone with "always neutral" | A **majority-class baseline** (65.6%) | `benchmark_tone.py` |
+| Counts correct labels, and per label | **Accuracy, precision, recall, F1, macro F1, confusion matrix** | `benchmark_tone.py` |
+| Gives a range around each result | **Percentile bootstrap, 95% confidence interval** (5,000 resamples for ROUGE, 2,000 for accuracy) | `bootstrap_range`, `accuracy_range` |
+| Compares two systems on the same items | A **paired** bootstrap | `compare` |
+| Removes test posts from the training data | **Data leakage prevention** (decontamination) | `clean_split` |
+| Checks how often it is right when very sure | **Accuracy at a confidence threshold**. A full **calibration** study wasn't done | `benchmark_tone.py` |
+| Looks at which mistakes it makes | **Error analysis**, which revealed **domain shift** | section 7.6 |
+| Finds figures that aren't in the article | A **rule-based faithfulness check** (hallucination detection) | `evaluation.py` |
+| Swaps currency signs on purpose to test the check | **Fault injection** (synthetic errors) | section 9.2, story 17 |
+| Changes one thing and compares (8-bit against 32-bit) | A **controlled comparison**, close to an **ablation** | section 10 |
+
+### 19.7 Building and running the app
+
+| What it does | Proper term | Where |
+|---|---|---|
+| One job for each file | **Modular design**, or **separation of concerns** | all files |
+| Two ways to run BART behind one method | The **strategy pattern** (interchangeable back ends) | `summarizer.py` |
+| Loads models only when first needed, then keeps them | **Lazy loading** and **memoisation** (`lru_cache`) | `load_summarizer` |
+| The pipeline reports progress through a function it's given | A **callback**, which keeps it independent of the page | `run_pipeline` |
+| Keeps reports for 15 minutes | A **cache with a time limit (TTL)** | `ReportStore` |
+| Builds one report at a time | A **mutual exclusion lock** (mutex) | `ReportStore.lock` |
+| Checks the cache before and after waiting | **Double-checked locking** | `build_report` |
+| Writes the 8-bit model to a temporary folder, then renames it | An **atomic write** | `convert_model.py` |
+| Converts BART in a separate program | **Process isolation**, to give memory back | `converted_model_path` |
+| Loads new code without a restart | **Hot reloading**, by clearing the module cache | `refresh.py` |
+| Shows web text without running it | **Output escaping**, which prevents **cross-site scripting (XSS)** | `ui.py` |
+| Accepts only http and https links | An **allow-list** | `safe_url` |
+| Fixes the exact RoBERTa version and limits package versions | **Version pinning**, for **reproducibility** | `config.py`, `requirements.txt` |
+| Keeps settings and keys out of the code | **Environment-based configuration** and **secret management** | `config.py` |
+| Updates the site after a push | **Continuous deployment** through Streamlit Cloud | section 12 |
+
+### 19.8 Testing
+
+| What it does | Proper term |
+|---|---|
+| Tests one function at a time | **Unit tests** |
+| Runs the whole pipeline with fake models | An **end-to-end test** with **stubs** (`monkeypatch`) |
+| Runs one test on many examples | **Parametrised tests** |
+| Adds a test for each bug found | **Regression tests** |
+| Runs the real page without a browser | A **headless UI test** (Streamlit's `AppTest`) |
+| Tries the deployment inside the host's limits first | A **staging rehearsal** |
+
+### 19.9 Terms you should not use for this project
+
+| Don't say | Because |
+|---|---|
+| "I trained BART" | It was used as published, then quantised |
+| "I trained RoBERTa from scratch" | It was pre-trained by its authors. You fine-tuned its top half |
+| "LoRA", "QLoRA", "RLHF" | None were used |
+| "RAG" (retrieval-augmented generation) | Articles are fetched and summarised. No question-answering model looks things up |
+| "Agents" or "LLM app" | It uses two task-specific transformers, in a fixed order |
+| "Named entity recognition" | Companies and sectors are found with word matching |
+| "Quantisation-aware training" | BART was quantised after training |
+| "Real-time" | News is fetched when asked for, and a report can be up to 15 minutes old |
+| "Predicts the market" | It describes the tone of news |

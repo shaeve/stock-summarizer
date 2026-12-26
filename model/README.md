@@ -5,5 +5,5 @@ precision. `sentiment.py` loads the original RoBERTa and lays these on top. `tra
 
 **Adapted from** [FacebookAI/roberta-base](https://huggingface.co/FacebookAI/roberta-base)
 ([paper](https://arxiv.org/abs/1907.11692)), revision `e2da8e2`, MIT licence.
-**Change made:** those layers were trained on 8,320 posts from
+**Change made:** those layers were trained (partial fine-tuning, the lower half frozen) on 8,320 posts from
 [zeroshot/twitter-financial-news-sentiment](https://huggingface.co/datasets/zeroshot/twitter-financial-news-sentiment) (MIT licence).
