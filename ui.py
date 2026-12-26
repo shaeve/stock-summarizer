@@ -97,6 +97,13 @@ table.sn-table {{ width: 100%; border-collapse: collapse; margin-top: .5rem; }}
 .sn-table td.n {{ font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }}
 .sn-foot {{ color: {MUTED}; font-size: .88rem; line-height: 1.5; border-top: 1px solid #39434A; padding-top: .8rem; margin-top: 1rem; }}
 
+/* Without this, a tablet cuts the button labels off ("Get the brie"). */
+@media (min-width: 641px) {{
+  .st-key-controls [data-testid="stHorizontalBlock"] {{ flex-wrap: nowrap; }}
+  .st-key-controls [data-testid="stColumn"]:first-child {{ min-width: 0; }}
+  .st-key-controls [data-testid="stColumn"]:nth-child(2) {{ min-width: 112px; }}
+  .st-key-controls [data-testid="stColumn"]:last-child {{ min-width: 158px; }}
+}}
 @media (max-width: 820px) {{
   .sn-cols {{ grid-template-columns: 1fr; }}
   .sn-cols section {{ border-left: 0; border-top: 1px solid #39434A; }}

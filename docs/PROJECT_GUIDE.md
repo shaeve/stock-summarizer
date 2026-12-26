@@ -678,7 +678,7 @@ code, so a fix in one place could be missed in the other.
                                    ▼
                     ┌──────────────────────────────┐
   fetch_news.py     │ Parallel scraping, 8 threads │  BeautifulSoup: drop nav/footer/scripts,
-                    │ fallback: title+description  │  keep <p> > 60 chars, cap 4000 chars
+                    │ fallback: title+description  │  keep <p> > 60 chars (else JSON-LD), cap 4000 chars
                     └──────────────┬───────────────┘
                                    │ list of article dicts
                                    ▼
@@ -1944,10 +1944,12 @@ which articles of this kind were picked.
 | When | Check |
 |---|---|
 | Fetching | Menus, ads and footers are removed; only paragraphs over 60 characters are kept |
-| Fetching | Under 150 characters counts as a failed page, so the headline and description are used |
+| Fetching | If the paragraphs give fewer than 60 useful words, the article text in the page's JSON-LD is used |
+| Fetching | If that isn't enough either, the headline and description are used, and the reader is told |
+| Fetching | A page that takes over 15 seconds or 3 MB is given up |
 | Filtering | Notices and opinion pieces are rejected |
 | Filtering | At least 35 words and 2 sentences |
-| Filtering | 1 crypto word, or 2 different lifestyle words, rejects the article |
+| Filtering | 1 crypto word, or 2 different lifestyle words, rejects the article ("hotel" and "hotels" count as one) |
 | Filtering | At least 2 market keywords, with one in the headline or 4 or more overall |
 | Filtering | Openings that are 50% or more alike count as the same story |
 
@@ -2353,6 +2355,23 @@ the tone model reads the articles, not the summaries.
 The Nvidia run spent 47.6 s finding news, 10.5 s summarising (1.5 s a story) and 2.6 s on tone. So with the
 8-bit model **the slow part of a company search is finding the news, not running the AI**.
 
+**The same live app after the latest update (26 December 2026), topic "Inflation":**
+
+| | Result |
+|---|---|
+| Stories | 10 of the 11 found, all read in full |
+| Mood and net tone | Mixed, +0.02 |
+| Positive / negative / neutral | 3 / 4 / 3 |
+| ROUGE-1 / 2 / L against the source | 0.221 / 0.204 / 0.213 |
+| Figures found in the article | 96%, with 1 summary flagged |
+| New word pairs | 8% |
+| Length compared with the article | 13% |
+| Time | 60.6 s finding news, 22.3 s summarising, 4.4 s on tone |
+
+Two things to notice. ROUGE against the source is lower than before, but that isn't a worse model: the articles are now longer, so each summary is a
+smaller part of its article (section 7.2). And the flagged summary was a **real mistake that the check caught**: BART wrote a gold price as "$3,.630.90",
+and the article said $3,630.90.
+
 **Older live run with NewsAPI (30 articles, full-precision BART, laptop CPU):**
 
 - Filter: 30 fetched → 1 junk, 3 off-topic, 14 not financial → 12 kept. After the
@@ -2638,8 +2657,19 @@ late. RSS needs no key, is allowed to be read by programs, and gives more releva
 
 **Q: How do you scrape the article text?**
 Remove script, style, nav, header, footer, aside and form tags; take the `<article>`
-or `<main>` element; keep paragraphs longer than 60 characters; cap at 4000
-characters; and treat anything under 150 characters as a failed scrape.
+or `<main>` element; keep paragraphs longer than 60 characters; and cap at 4000
+characters. If that gives fewer than 60 useful words, I use the article text in the page's JSON-LD, unless the site marks the
+article as paid. If there still isn't enough, I use the feed's short description and tell the reader.
+
+**Q: What is JSON-LD, and why did you need it?**
+It's a block of data that a site puts in its page so that programs, such as search engines, can read the headline, date and
+sometimes the full text. The Economic Times doesn't keep its articles in normal paragraphs, so my scraper found only a few words. With
+JSON-LD, the stories read in full went from 8 to 18 out of 20. I noticed it because the live app warned that 7 of 11 stories "could only be read
+as short descriptions".
+
+**Q: What stops one slow web site from blocking everybody?**
+A limit on the whole download: about 15 seconds and 3 MB. The usual timeout isn't enough, because it only limits each wait for more data, and a page
+can keep sending a little at a time.
 
 **Q: Why parallel scraping? Why threads?**
 Downloads are I/O-bound; the GIL is released while waiting on the network, so threads
@@ -3027,6 +3057,7 @@ the output is trustworthy.
 | **Hyperparameter** | A setting chosen before training, such as the learning rate |
 | **Inference** | Using a trained model to make predictions |
 | **Jaccard similarity** | Intersection ÷ union of two sets |
+| **JSON-LD** | Data inside a web page that describes it for programs: headline, date, sometimes the full article |
 | **Layer freezing** | Keeping some layers unchanged during fine-tuning |
 | **LCS** | Longest common subsequence (used by ROUGE-L) |
 | **Lead-3** | Baseline summary: the first three sentences |
@@ -3429,6 +3460,7 @@ flowchart TD
     D --> E["5. Redesign: it helps with decisions"]
     E --> F["6. Fine-tune: it is more accurate"]
     F --> G["7. Live checks: it catches its own mistakes"]
+    G --> H["8. Review: its claims hold up"]
 ```
 
 | Stage | Why it was needed | What was done | Result |
@@ -3439,7 +3471,8 @@ flowchart TD
 | **4. Deploy** | A project nobody can open is easy to ignore | 8-bit BART, RSS and GDELT, a Linux rehearsal, Streamlit Cloud | Live and free |
 | **5. Redesign** | It looked like every other demo and didn't say how it helps | The StockN page, tone chart, **Before you decide**, a visitor guide | A briefing with a purpose |
 | **6. Fine-tune** | 72.0% was too low | Leakage check, FinBERT training, then RoBERTa | 86.4%, then 89.3% |
-| **7. Live checks** | Real use shows what tests don't | A reload fix, freed memory, a currency check | 110 tests, and an app that survives updates |
+| **7. Live checks** | Real use shows what tests don't | A reload fix, freed memory, a currency check | An app that survives updates and catches wrong prices |
+| **8. Review** | Fresh eyes find what the author misses | A review of the whole code: 20 findings fixed, a stricter accuracy test, full Economic Times articles | 89.3% that can be defended, and 110 tests |
 
 **Why this order?** Each stage needed the one before it. Without tests, the rebuild could have broken things unnoticed. Without the
 benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone test, nobody would have seen the 72.0%.
@@ -3453,7 +3486,8 @@ benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone
 | BART | Full size, 2.3 GB | 8-bit, 0.7 GB |
 | Tone model | Ready-made FinBERT, 72.0% | RoBERTa trained for this project, 89.3% |
 | Mood | Counted labels | Average of confidence-weighted scores, with a "mixed" rule |
-| Summary checks | ROUGE against the article | Also figures, currencies, and a human-written benchmark |
+| Article text | Paragraphs only, with no limit on slow pages | Paragraphs, then JSON-LD, with a limit on time and size |
+| Summary checks | ROUGE against the article | Also figures, their size (million or billion), currencies, and a human-written benchmark |
 | Where it runs | One laptop | Online for anyone, or on a laptop |
 | Tests | None | 110 |
 
@@ -3477,15 +3511,16 @@ benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone
 - The live deployment and its measured results (sections 10 and 12).
 - Quantisation and the bootstrap explained from the basics (sections 3.12 and 7.7).
 - What is and isn't checked about the articles, and what hasn't been measured (sections 7.8 and 7.9).
-- Five more bug stories (section 9) and more interview questions (section 13).
+- More bug stories, now 24 in total (section 9.2), and more interview questions (section 13).
 - Resume lines and a demo script (section 17).
 - **A tone model trained for this project**: 72.0% to 86.4% (FinBERT) to 89.3% (RoBERTa), with the full story in section 7.6.
 - A check for wrong currencies in summaries (sections 7.3 and 9).
 - A code review with 20 findings, all fixed, including a corrected accuracy (section 9.2, stories 20 to 23).
+- Full text from The Economic Times, and a limit on slow pages (section 9.2, stories 22 and 24).
 - 110 automated tests.
 - **This edition:** architecture diagrams and a table of every component (section 4), strengths, weaknesses and alternatives
   of each model (section 3.13), the other options behind each big decision (section 8), the challenges (section 9.1), risks
-  (section 11.4), the project's story (this section), the exact fine-tuning method (section 3.14) every method with its proper
+  (section 11.4), the project's story (this section), the exact fine-tuning method (section 3.14), every method with its proper
   name (section 19), each resume bullet explained (section 17.1), and the plan for better models and more users (section 20).
 
 ### 18.4 Timeline
@@ -3495,7 +3530,8 @@ benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone
 | May 2026 | First version |
 | 3 December 2026 | Rebuilt pipeline, tests and the first guide |
 | 25 December 2026 | Benchmark, 8-bit model, new news sources, live deployment, redesign as StockN, fine-tuned FinBERT |
-| 26 December 2026 | Fine-tuned RoBERTa replaces FinBERT, currency check, memory fix, a review of the whole code with 20 fixes, and this extended guide |
+| 26 December 2026 | Fine-tuned RoBERTa replaces FinBERT, currency check, memory fix, a review of the whole code with 20 fixes, full Economic Times articles, and this extended guide |
+
 ---
 
 ## 19. Every method used, with its proper name
@@ -3511,6 +3547,7 @@ an interviewer would use, and where to find it.
 | Reads news lists that sites publish for programs | **RSS**, parsed as **XML** | `fetch_news.py` |
 | Pulls the article text out of a web page | **Web scraping** with **HTML parsing** (BeautifulSoup) | `fetch_full_article` |
 | Finds the main text by tag and paragraph length | **Heuristic content extraction** | `fetch_full_article` |
+| Reads the article text a site publishes for programs | **Structured data extraction** from **JSON-LD** (schema.org's `articleBody`) | `_body_from_data` |
 | Downloads 8 pages at once | **I/O-bound concurrency** with a **thread pool** | `scrape_items` |
 | Takes one story from each feed in turn | **Round-robin** merging | `fetch_rss_items` |
 | Waits 8, then 12 seconds when GDELT is busy | **Retry with increasing back-off** after **HTTP 429** (rate limiting) | `fetch_gdelt_items` |

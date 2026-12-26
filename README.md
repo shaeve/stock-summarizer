@@ -143,10 +143,10 @@ flowchart LR
     I --> R
 ```
 
-1. **Fetch** up to 30 recent stories and download their pages.
+1. **Fetch** up to 30 recent stories and download their pages, with a limit on slow and huge ones.
 2. **Filter** out notices, opinion, off-topic stories and repeats. Up to 12 stay.
 3. **Summarise** each story with BART, and score the tone of every sentence with RoBERTa. The headline counts twice.
-4. **Check** each summary against its own article.
+4. **Check** each summary's figures and currencies against its own article.
 5. **Combine** the scores into a mood, a tone for each sector, and the clearest facts on both sides.
 
 ### Why it was built this way
@@ -334,8 +334,8 @@ How to read them:
 Live news has no human-written summary to compare with, so the app's **Summary check** page compares each summary
 with its own article:
 
-* **Figures found in the article**: a price, percentage or count that isn't in the source is flagged, because a wrong
-  number is the most harmful mistake in finance.
+* **Figures found in the article**: a price, percentage or count that isn't in the source is flagged, and so is a
+  changed size ("billion" for "million"), because a wrong number is the most harmful mistake in finance.
 * **Currencies**: if a summary gives an article's price in another currency (BART once wrote £481.10 for $481.10), it is
   thrown away and the article's own first sentences are shown, with a note.
 * **New word pairs**: how much was reworded instead of copied.
@@ -366,13 +366,13 @@ What to expect:
 
 ## Known limitations
 
-* Full text depends on scraping, which fails on paywalled sites (the headline and
-  description are used instead).
+* Full text depends on scraping, which fails on paywalled sites and sites that block programs (the headline and
+  description are used instead, and the briefing says so).
 * Company searches cover the last few days only, and a quiet company may have no
   results. GDELT, the backup search, is slow and refuses repeated requests.
 * RSS feeds are offered for personal, non-commercial use, so check each publisher's
   terms before turning this into a commercial product.
-* BART can still hallucinate. The checks catch wrong figures and currencies, not wrong names.
+* BART can still hallucinate. The checks catch wrong figures, sizes and currencies, not wrong names or claims.
 * Sector tagging and filtering are keyword-based.
 
 ## Models
