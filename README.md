@@ -282,7 +282,7 @@ To test another model, set `SENTIMENT_MODEL` first, for example to `ProsusAI/fin
 | BART needed 2.3 GB of memory, too much for a free host | An 8-bit version: 0.7 GB, with no measurable loss in ROUGE |
 | Was BART's lead over a simple method just luck? | A paired bootstrap. The 95% range is above zero on all three scores |
 | Rising inflation and funds that bet against a share were quoted as good news | Rules that skip these, with a test for each |
-| An update could leave the live app on old code, or hold two sets of models in memory | It reloads its own code and lets go of the old models first |
+| An update could leave the live app on old code, or hold two sets of models in memory | It reloads its own code, waits for a briefing in progress, and lets go of the old models first |
 | Quotes were cut off or made no sense alone | Only complete sentences that stand on their own are quoted |
 | A summary gave a price in pounds instead of dollars | A currency check: no false alarms on 177 summaries, and it caught all 42 signs swapped on purpose |
 | One label can hide mixed news | The tone chart shows each story's lowest and highest sentence, and mixed stories get a warning |
@@ -345,7 +345,7 @@ What to expect:
 * The first start takes a few minutes: it downloads 2 GB of models and converts BART.
   In a Linux rehearsal limited to 2 CPUs and 2.7 GB of memory (Community Cloud's
   approximate maximum), starting from nothing took about 3 minutes, a 12-story live
-  report about 1 minute, and memory peaked at 2.2 GB (measured with FinBERT; RoBERTa needs slightly more).
+  report about 1 minute, and memory peaked at 2.2 GB and settled at about 1.4 GB.
   The real host may be slower.
 * The app sleeps after a period without visitors, and restarts from scratch when
   someone wakes it.

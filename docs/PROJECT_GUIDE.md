@@ -14,8 +14,10 @@ likely to be asked.
 | A quick overview | Sections 1 and 2 |
 | How everything fits together, with diagrams | Section 4 |
 | Why each model was chosen, and its weak points | Section 3.13 |
+| Answers for every resume bullet | Section 17.1 |
 | Exactly how the tone model was fine-tuned | Section 3.14 |
 | Every method and its proper name, for quick revision | Section 19 |
+| How to improve it, scale it and run it in production | Section 20 |
 | Decisions, other options and trade-offs | Section 8 |
 | Challenges and bugs | Section 9 |
 | Results and what they mean | Sections 7 and 10 |
@@ -66,8 +68,10 @@ likely to be asked.
 15. [Using the app: a guide for visitors](#15-using-the-app-a-guide-for-visitors)
 16. [The design of the web page](#16-the-design-of-the-web-page)
 17. [Presenting the project](#17-presenting-the-project)
+    - [17.1 Every resume bullet explained](#171-every-resume-bullet-explained)
 18. [The story of the project: what was done and why](#18-the-story-of-the-project-what-was-done-and-why)
 19. [Every method used, with its proper name](#19-every-method-used-with-its-proper-name)
+20. [Future scope: better models, more users, production](#20-future-scope-better-models-more-users-production)
 
 ---
 
@@ -747,7 +751,7 @@ free host has.
 | `train_tone.py` | Cleans the training posts, fine-tunes RoBERTa, saves the trained layers to `model/` |
 | `benchmark_tone.py` | Measures tone accuracy on 2,388 posts labelled by people |
 | `benchmark.py` | Measures BART against human-written summaries and Lead-3 |
-| `tests/` | 72 automated tests, with the big models replaced by stand-ins |
+| `tests/` | 75 automated tests, with the big models replaced by stand-ins |
 
 ### 4.4 How the files depend on each other
 
@@ -1438,9 +1442,10 @@ somewhere that survives reruns.
   load once, not on every click.
 - **`ReportStore`** (in `web_helpers.py`, also held in `cache_resource`): finished reports,
   keyed by the settings and shared by all visitors for 15 minutes, so repeating a request
-  is instant. It also holds a **lock**: only one report is built at a time, because two
+  is instant.
+- **`one_at_a_time()`** (in `refresh.py`) is a **lock**: only one report is built at a time, because two
   BART runs at once would overload a small host. Other visitors see "Waiting for another
-  report to finish".
+  report to finish". If the app is updated while they wait, their request starts again on the new code by itself.
 
 **`st.session_state`** keeps the last report across reruns. Without it, changing the
 sentiment filter (which triggers a rerun) would make the report vanish.
@@ -1529,6 +1534,13 @@ ones load.
 and new models stayed in memory, and use rose from 3.5 to 6.2 GB on a Windows laptop. With it, use fell to 1.1 GB before
 the new ones loaded, then settled at 3.7 GB.
 
+`one_at_a_time()` is the lock that lets one report be built at a time. It's stored in Python's own `sys` module, so an update can't
+replace it. An update now **waits for the report in progress**; section 9.2, story 18, explains why. `must_wait()` tells the page to show
+a short message meanwhile.
+
+`give_back_memory()` returns freed memory to the system after each report and each update. Linux programs often keep freed memory for
+later, but a host still counts it as used.
+
 ### `train_tone.py`: fine-tuning RoBERTa
 
 - `clean_split()` removes repeats and anything resembling a test post, then holds a tenth back.
@@ -1539,7 +1551,7 @@ the new ones loaded, then settled at 3.7 GB.
 
 ### `tests/`: automated tests (pytest)
 
-72 tests, a few seconds, no model downloads or internet needed:
+75 tests, a few seconds, no model downloads or internet needed:
 
 - `test_preprocess.py`: whole-word matching (the "whether"/"transport" cases), crypto
   still blocked, the 2-keyword rule, live false positives (bail story, book list)
@@ -1561,7 +1573,8 @@ the new ones loaded, then settled at 3.7 GB.
 - `test_ui.py`: web text can't inject HTML or a `javascript:` link, warnings appear, the candles are ranked
   and keep their sentence range, and no file in the main folder contains an emoji.
 - `test_web_helpers.py`: escaping, link checks, excerpts, and the report cache expiring.
-- `test_refresh.py`: changed code is loaded again, old models are let go, and nothing else is touched.
+- `test_refresh.py`: changed code is loaded again, old models are let go, nothing else is touched, and an update waits for
+  a report in progress.
 - `test_train_tone.py`: no test post, repeat or lookalike gets into the training data.
 - `test_trained_layers.py`: the new layers replace only their part, and a wrong file is refused.
 - `test_benchmark_tone.py`: accuracy, precision, recall and F1 checked against an example worked out by hand.
@@ -2148,7 +2161,8 @@ length. RoBERTa's training took about 90 minutes. *Lesson:* a smart setup can re
 of training longer. *Lesson:* know when a method has reached its limit.
 
 **10. Updating a live app is harder than starting one.** The server mixed new and old files, then held two sets of models. *Done:*
-`refresh.py`, tested by rehearsing a real update. *Lesson:* test the update, not only the finished version.
+`refresh.py`, tested by rehearsing a real update. Later, an update during a briefing turned out to be a separate case (section 9.2, story 18).
+*Lesson:* test the update, and test it at the worst moment.
 
 **11. Helping people decide without giving advice.** *Done:* **Before you decide**, which quotes both sides and lists what to check.
 *Lesson:* showing evidence is safer, and more useful, than giving a verdict nobody can check.
@@ -2225,6 +2239,14 @@ project.
     check passed, because the number itself was right. BART learned from CNN and the Daily Mail, a British paper, which may
     be why. **Fix:** compare the currency too, and show the article's own sentences if it's wrong. **Checked:** no false
     alarms on 177 summaries, and all 42 signs swapped on purpose were caught.
+
+18. **The live app ran out of memory.** After an update, Streamlit showed "This app has gone over its resource limits".
+    **Investigation:** on Linux, I measured one case at a time. Repeated briefings: steady at 1.4 GB. Two visitors at once: 1.4 GB. Updates while
+    idle: 1.5 GB. An update **while a briefing was being built**: 3.4 GB, over the 2.7 GB limit. **Cause:** the update emptied the model cache, so the
+    running briefing loaded the old models again, next to the new ones. The update also replaced the lock, so two briefings ran at once.
+    **Fix:** one lock that survives updates, an update that waits its turn, and freed memory returned to the system. **Checked:** the same test
+    now peaks at 1.5 GB, and new tests cover both parts. **Honest limit:** the live server's log wasn't available, so this is a proven way to
+    cause the problem, not proof that it was the only one.
 
 A good way to tell any of these: **symptom → investigation → root cause → fix →
 how you prevented it coming back (a test)**.
@@ -2354,6 +2376,8 @@ Caveats to say out loud:
 
 ### 11.3 Future work (good answers to "how would you improve it?")
 
+This is the short list. [Section 20](#20-future-scope-better-models-more-users-production) has the full plan, including how to handle many users.
+
 1. **Fine-tune** BART (or PEGASUS/T5) on a financial summarisation dataset to make
    it finance-aware, and show loss curves and before/after ROUGE.
 2. **Semantic deduplication** with sentence embeddings (e.g. MiniLM) and cosine
@@ -2400,7 +2424,7 @@ streamlit run app.py          # web app at http://localhost:8501
 python main.py --mock         # CLI with sample data
 python main.py --topic Nvidia # CLI, one company
 pip install -r requirements-dev.txt
-pytest                        # 72 tests
+pytest                        # 75 tests
 python benchmark.py           # reference-based ROUGE
 python benchmark_tone.py      # tone accuracy against human labels
 python train_tone.py          # fine-tune RoBERTa again (about 90 minutes)
@@ -2426,11 +2450,11 @@ What had to change to fit a free host, and why:
 empty model cache, no API key):
 
 - First start: about 3 minutes, mostly downloading 2 GB of models.
-- Memory: 2.2 GB at the peak (while converting BART), 1.3 GB afterwards.
+- Memory: 2.2 GB at the peak (while converting BART), about 1.4 GB afterwards, measured again with RoBERTa.
 - A live 12-story report: 58 s. The same report again: instant.
 
 **The real deployment** matched it: packages installed in under a minute, the first report including the model
-download took about 2 minutes, and there were no memory crashes. The host clears the model cache and saved
+download took about 2 minutes. It later ran out of memory once, after an update (section 9.2, story 18). The host clears the model cache and saved
 reports whenever the app restarts, so the first visitor after a quiet spell waits longer.
 
 **Updating the live app:** push to the `main` branch on GitHub. Streamlit notices and redeploys by itself.
@@ -2714,7 +2738,7 @@ documents the format. Earlier the key was in the code; I removed it and the key
 should be rotated.
 
 **Q: How did you test it?**
-72 pytest tests covering filtering edge cases (including regression tests for real
+75 pytest tests covering filtering edge cases (including regression tests for real
 bugs), news fetching, aggregation, evaluation, the web page and an end-to-end pipeline run
 with the models stubbed via monkeypatch. Plus full runs on real models with sample and live data.
 
@@ -3061,7 +3085,7 @@ neutral `#8E9490`. The green and red pass a colour-blindness check.
 > - Prevented train/test leakage with duplicate removal and a grouped split, and confirmed the gain with a paired bootstrap (95% interval: 15.2 to 18.9 points).
 > - Benchmarked BART against a Lead-3 baseline on 63 finance-related CNN/DailyMail articles: ROUGE-1/2/L of 0.442/0.237/0.330 vs 0.405/0.201/0.269.
 > - Cut BART's memory from 2.3 GB to 0.7 GB with post-training INT8 quantisation and no measurable ROUGE loss, fitting both models on a free 2.7 GB host.
-> - Added hallucination checks for figures and currencies, backed by 72 automated tests; the currency check caught all 42 injected errors with no false alarms on 177 summaries.
+> - Added hallucination checks for figures and currencies, backed by 75 automated tests; the currency check caught all 42 injected errors with no false alarms on 177 summaries.
 
 **Short version (three lines):**
 
@@ -3072,7 +3096,239 @@ neutral `#8E9490`. The green and red pass a colour-blindness check.
 **Don't claim** that you trained the models from scratch (you fine-tuned RoBERTa's top layers), that it predicts prices, that
 the app's article scores are 89.6% accurate (that figure is for short posts), or that the ROUGE scores are for live news.
 
-**A two-minute demo:**
+### 17.1 Every resume bullet explained
+
+An interviewer will usually pick a word from a bullet and ask about it. For each bullet, this section gives the meaning, a short way to say it, and the
+questions it invites. Practise the "say it" lines aloud, in your own words.
+
+#### Bullet 1: the pipeline
+
+> Built and deployed an end-to-end NLP pipeline that turns live market news into a one-page briefing: concurrent scraping, rule-based filtering,
+> near-duplicate removal, BART abstractive summarisation and RoBERTa sentiment analysis.
+
+**Say it:** "You type a company, or leave it empty for the whole market. The app collects recent articles, throws away the ones that aren't market news, removes
+repeats, writes a short summary of each story, and scores how positive or negative each one is. Then it puts everything on one page, with links to the sources."
+
+| Words in the bullet | What they mean here |
+|---|---|
+| **End-to-end** | Everything from fetching raw news to the finished page, not just a model in a notebook |
+| **Deployed** | Anyone can open it at stockn.streamlit.app |
+| **NLP** | Natural language processing: working with human text |
+| **Concurrent scraping** | 8 article pages are downloaded at the same time |
+| **Rule-based filtering** | Written rules decide what counts as market news. No model is involved |
+| **Near-duplicate removal** | The same story from two sites is kept once, even if some words differ |
+| **Abstractive summarisation** | BART writes new sentences. Copying existing sentences would be *extractive* |
+| **Sentiment analysis** | RoBERTa labels text positive, negative or neutral |
+
+**Q: Walk me through what happens when I press the button.**
+It checks for a report from the last 15 minutes. If there isn't one, it reads RSS feeds, downloads the pages, cleans the text, filters, removes repeats, and keeps up to 12 stories.
+BART summarises each one, RoBERTa scores the sentences, and rules combine the scores into a mood, sectors, and facts on each side.
+
+**Q: Why threads, when Python has the global interpreter lock (GIL)?**
+Downloading is mostly waiting for other servers. Python releases the lock while it waits, so threads do speed it up. For heavy calculation in Python itself, I'd use separate processes.
+
+**Q: How do you detect near-duplicates?**
+I take the first 80 words of each article and make every run of three words, called shingles. Two articles are compared with Jaccard similarity: shared shingles divided by all
+shingles. At 0.5 or more, the second one is dropped.
+
+**Q: Why rules for filtering and not a model?**
+I had no labelled examples, and rules are fast and easy to explain: the page can show why a story was left out. The weakness is that rules miss unusual wording. With labels, I'd train a small classifier.
+
+**Q: Why BART and RoBERTa?**
+They suit different jobs. BART has an encoder and a decoder, so it can read and write, which a summary needs. RoBERTa has only an encoder, which suits labelling text.
+
+**Q: What if a news site blocks you or is down?**
+The feed's short description is used if it's long enough. If one source fails, others continue. If no live news can be reached at all, the page shows sample articles and clearly says so.
+
+#### Bullet 2: the fine-tuning
+
+> Fine-tuned RoBERTa on 8,320 labelled finance posts by partial fine-tuning (6 of 12 encoder layers frozen, discriminative learning rates, AdamW with
+> warm-up), raising accuracy from 72.5% (ready-made FinBERT) to 89.6% and macro F1 from 0.668 to 0.865 on 2,388 unseen posts.
+
+**Say it:** "The ready-made finance model got 72.5% on short finance posts. I looked at its mistakes, and most were neutral posts it called good or bad. So I trained the
+top half of RoBERTa on labelled posts of that kind and kept the bottom half fixed. Accuracy went up to 89.6% on posts it had never seen."
+
+| Words in the bullet | What they mean here |
+|---|---|
+| **Fine-tuned** | Continued training a model that already understands English, for one specific task |
+| **Labelled** | People had already marked each post as positive, negative or neutral |
+| **6 of 12 encoder layers frozen** | The lower half was not changed. The top half and a new classifier learned |
+| **Discriminative learning rates** | 0.00003 for the existing layers and 0.0001 for the new classifier |
+| **AdamW** | The method that updates the weights, with weight decay kept separate |
+| **Warm-up** | The learning rate starts near zero and rises over the first 130 of 1,300 steps |
+| **Accuracy** | Share of posts labelled correctly: 2,140 of 2,388 |
+| **Macro F1** | The F1 of each label, averaged equally, so the small classes matter as much as neutral |
+
+**Q: Is the comparison fair? FinBERT never saw this kind of text.**
+Good point, and it's why I say "ready-made". FinBERT learned from formal news, and the test is short posts. When I fine-tuned FinBERT on the same posts, it reached 86.3%. So most of the gain, 13.8 points,
+came with training on the right kind of text, and the last 3.3 with the RoBERTa setup.
+
+**Q: Why freeze the lower layers?**
+They hold general knowledge of language, which I want to keep. Freezing also means their output can be computed once and reused in every round, so I could train on a laptop in about 90 minutes.
+
+**Q: Why these numbers, such as 6 layers and 0.00003?**
+They are common starting values for models of this size, limited by what a laptop could do. I didn't run a full search, so better values may exist.
+
+**Q: Where did the data come from?**
+A public, MIT-licensed set of finance posts from Twitter, `zeroshot/twitter-financial-news-sentiment`. I trained on its training file and tested on its separate validation file.
+
+**Q: Why report macro F1 as well as accuracy?**
+About 66% of the test posts are neutral, so always answering "neutral" scores 65.6% accuracy. Its macro F1 would be only about 0.26, which exposes the trick.
+
+**Q: Does 89.6% apply to your live app?**
+Not directly. It's for short posts. The app averages several sentences from a news article, and I don't have labelled articles to measure that. It's the first thing I'd add.
+
+**Q: How did you know when to stop?**
+I ran five rounds and kept the second, which had the best macro F1 on 920 held-back posts. After that, training loss kept falling but the held-back score dropped, which is overfitting.
+
+**Q: What does it still get wrong?**
+It made 248 mistakes. In 127, a good or bad post was called neutral. In 102, a neutral post was called good or bad. Only 19 confused good with bad, the most serious kind.
+
+#### Bullet 3: leakage and the bootstrap
+
+> Prevented train/test leakage with duplicate removal and a grouped split, and confirmed the gain with a paired bootstrap (95% interval: 15.2 to 18.9 points).
+
+**Say it:** "I checked that the test was honest. Some test posts were also in the training file, so I removed them and anything that began the same way. Then I checked that the
+improvement wasn't just luck in which posts were picked."
+
+| Words in the bullet | What they mean here |
+|---|---|
+| **Leakage** | Test examples slipping into training, which makes a score look better than it is |
+| **Duplicate removal** | Repeats, 53 leaked posts and near-copies were removed: 9,543 became 9,240 |
+| **Grouped split** | Posts with the same first six words all go to training, or all to the held-back set |
+| **Paired** | Both models are compared on the same posts |
+| **Bootstrap** | Redrawing the test posts at random many times, to see how much the result moves |
+| **95% interval** | The middle 95% of those results: a gain between 15.2 and 18.9 points |
+
+**Q: How did you find the leak?**
+I put both files in the same plain form (no links, lower case, words only) and looked for matches. 53 test posts were in the training file too.
+
+**Q: Why the first six words?**
+Many posts are templates with a different ending or link. Matching the start catches those, which an exact match would miss. The cost is that a few harmless posts were removed too.
+
+**Q: Explain the bootstrap simply.**
+Imagine writing each of the 2,388 results on a card. Draw 2,388 cards, putting each one back after drawing it, and work out the gain. Do it 2,000 times and look at the middle 95% of the answers.
+If that range doesn't include zero, luck in choosing the posts doesn't explain the gain.
+
+**Q: What does the interval not cover?**
+Luck in training, because I used one random seed, and other kinds of text, because every post comes from the same source.
+
+**Q: Which gain is 15.2 to 18.9?**
+From the ready-made FinBERT to the final RoBERTa: 17.1 points. It fixed 514 mistakes and made 106 new ones.
+
+#### Bullet 4: the summary benchmark
+
+> Benchmarked BART against a Lead-3 baseline on 63 finance-related CNN/DailyMail articles: ROUGE-1/2/L of 0.442/0.237/0.330 vs 0.405/0.201/0.269.
+
+**Say it:** "I compared BART's summaries with ones written by people. For news, simply copying the first three sentences is surprisingly good, so that's what I had to beat. BART beat it on all three scores."
+
+| Words in the bullet | What they mean here |
+|---|---|
+| **Benchmark** | A test on public data with known answers, which anyone can repeat |
+| **Baseline** | The simple method a model has to beat |
+| **Lead-3** | The first three sentences of the article |
+| **CNN/DailyMail** | A public set of news articles with human-written highlights |
+| **ROUGE-1** | Overlap of single words with the human summary |
+| **ROUGE-2** | Overlap of word pairs, so word order matters more |
+| **ROUGE-L** | The longest run of words in the same order, with gaps allowed |
+
+**Q: Isn't 0.442 low? It's under 50%.**
+It isn't a percentage of correct answers. Two people summarising one article also choose different words. Strong published models score about 0.44 for ROUGE-1 on this data, so it's in the expected range.
+
+**Q: Why only 63 articles?**
+Most of that dataset is general news. Only 63 articles in its test set use at least three finance keywords, and I took all of them. It's small, so I added bootstrap ranges. For ROUGE-1 the gain is between 0.011 and 0.064, which is above zero.
+
+**Q: Did BART see these articles in training?**
+It was trained on the training part of CNN/DailyMail, and these come from the test part. So it's a fair test, but on a familiar kind of text. Live news may be harder.
+
+**Q: What are ROUGE's weaknesses?**
+It only counts matching words. A correct summary in different words scores low, and one wrong number barely changes the score. That's why I added the figure and currency checks.
+
+**Q: Did you fine-tune BART?**
+No. I used the published version and changed only how its weights are stored.
+
+#### Bullet 5: the quantisation
+
+> Cut BART's memory from 2.3 GB to 0.7 GB with post-training INT8 quantisation and no measurable ROUGE loss, fitting both models on a free 2.7 GB host.
+
+**Say it:** "The model was too big for a free server. I stored its weights as 8-bit whole numbers instead of 32-bit decimals, which cut the memory by about 70%, and the benchmark showed no clear loss."
+
+| Words in the bullet | What they mean here |
+|---|---|
+| **Quantisation** | Storing numbers with less precision |
+| **INT8** | 8-bit whole numbers, from -127 to 127 here |
+| **Post-training** | Done to the finished model, without more training |
+| **No measurable ROUGE loss** | 0.442 against 0.445 on ROUGE-1. The small gap is within the noise |
+
+**Q: How does it work?**
+For each row of a weight matrix, find the largest value and divide 127 by it. That's the scale. Multiply each weight by it, round, and store the whole number. Dividing by the scale gives almost the original weight back.
+
+**Q: Why isn't memory cut by exactly four times?**
+The weights shrink about four times, from 1.6 GB to 0.4 GB. The program also needs working memory that doesn't shrink, so the total went from 2.3 to 0.7 GB.
+
+**Q: Is it faster too?**
+Usually, because processors handle several small whole numbers at once. My reason was memory, though.
+
+**Q: Why CTranslate2 and not PyTorch's own quantisation?**
+I tested PyTorch's 8-bit mode first and it produced nonsense for BART. CTranslate2 is built for this type of model and matched the original's scores.
+
+**Q: Did anything go wrong?**
+Yes. The first CTranslate2 output was poor, because BART expects every summary to begin with a special start token. Adding it fixed the problem. The lesson is to check the output, not only the memory.
+
+**Q: Why isn't RoBERTa quantised too?**
+It wasn't needed to fit. RoBERTa takes about 0.5 GB, and the whole app settles at about 1.4 GB. It would be a sensible next step, but I'd have to measure its accuracy again.
+
+**Q: Did it really fit?**
+In normal use, yes. In a Linux rehearsal limited to 2.7 GB, the first start peaked at 2.2 GB while converting BART, then stayed near 1.4 GB over several briefings. The live app did run out of memory once, though. That led me to a
+bug in how it handled updates, explained in the last part of this section.
+
+#### Bullet 6: the checks and tests
+
+> Added hallucination checks for figures and currencies, backed by 75 automated tests; the currency check caught all 42 injected errors with no false alarms on 177 summaries.
+
+**Say it:** "A summary that invents a number is dangerous in finance. So every figure is compared with the article. Once, the live app changed dollars to pounds and my first check missed it, so I added a second one and tested it by
+swapping currencies on purpose."
+
+| Words in the bullet | What they mean here |
+|---|---|
+| **Hallucination** | The model writes something the article doesn't say |
+| **Injected errors** | Mistakes I put in on purpose, by swapping currency signs |
+| **False alarm** | A correct summary flagged as wrong |
+| **Automated tests** | Small programs that check the code, run with one command |
+
+**Q: What happens when a check fails?**
+A figure that isn't in the article gets a warning next to the summary. With a wrong currency, the summary isn't used and the article's first two sentences are shown.
+
+**Q: Why treat them differently?**
+An unmatched figure can be harmless, such as "2.5 million" written as "2,500,000". A currency that differs from the article for the same number is almost always a real mistake.
+
+**Q: What can these checks miss?**
+A real number attached to the wrong thing, a wrong name, or "rose" instead of "fell". An inference model that compares each claim with the article would be the next step.
+
+**Q: Does catching 42 of 42 mean it's perfect?**
+No. Those were simple swaps that I made. It shows the check works on the kind of mistake it was built for.
+
+**Q: What do the 75 tests cover?**
+Cleaning, filtering, fetching, tone rules, the checks, training helpers, the page itself, and the whole pipeline. The AI models are replaced by simple stand-ins, so the tests take seconds and always give the same result.
+
+#### Questions about the whole project
+
+**Q: What was the hardest part?**
+Keeping it running on a small free server. After one update, the live app went over its memory limit. I repeated real use on Linux and measured each case. Normal use was steady at 1.4 GB, but an update that arrived while a
+briefing was being built left two sets of models in memory, and it reached 3.4 GB. Now an update waits for the briefing to finish, and the same test peaks at 1.5 GB. I couldn't see the live server's log, so I say
+"this can cause it", not "this certainly did".
+
+**Q: What did you do yourself, and what was ready-made?**
+The two base models, the datasets and the libraries are public. The pipeline, filtering rules, fine-tuning, benchmarks, checks, page and deployment are this project's work.
+
+**Q: Did you use AI tools to help you build it?**
+Answer this truthfully. Say what you used them for, then show that you understand the result by explaining one decision, one number and one limit in detail.
+
+**Q: What would you do differently?**
+Label real articles at the start, so every change could be measured on the right kind of text, and watch the live app's memory from the first day.
+
+### 17.2 A two-minute demo
+
 
 1. Say the problem: too much market news, and much of it is noise or repeats.
 2. Show a report you prepared. Go from Market to Sectors to **Before you decide**, and read one fact from each side.
@@ -3105,7 +3361,7 @@ flowchart TD
 | **4. Deploy** | A project nobody can open is easy to ignore | 8-bit BART, RSS and GDELT, a Linux rehearsal, Streamlit Cloud | Live and free |
 | **5. Redesign** | It looked like every other demo and didn't say how it helps | The StockN page, tone chart, **Before you decide**, a visitor guide | A briefing with a purpose |
 | **6. Fine-tune** | 72.5% was too low | Leakage check, FinBERT training, then RoBERTa | 86.3%, then 89.6% |
-| **7. Live checks** | Real use shows what tests don't | A reload fix, freed memory, a currency check | 72 tests and a stable site |
+| **7. Live checks** | Real use shows what tests don't | A reload fix, freed memory, a currency check | 75 tests, and an app that survives updates |
 
 **Why this order?** Each stage needed the one before it. Without tests, the rebuild could have broken things unnoticed. Without the
 benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone test, nobody would have seen the 72.5%.
@@ -3121,7 +3377,7 @@ benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone
 | Mood | Counted labels | Average of confidence-weighted scores, with a "mixed" rule |
 | Summary checks | ROUGE against the article | Also figures, currencies, and a human-written benchmark |
 | Where it runs | One laptop | Online for anyone, or on a laptop |
-| Tests | None | 72 |
+| Tests | None | 75 |
 
 ### 18.3 What changed since the earlier guide
 
@@ -3147,11 +3403,11 @@ benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone
 - Resume lines and a demo script (section 17).
 - **A tone model trained for this project**: 72.5% to 86.3% (FinBERT) to 89.6% (RoBERTa), with the full story in section 7.6.
 - A check for wrong currencies in summaries (sections 7.3 and 9).
-- 72 automated tests.
+- 75 automated tests.
 - **This edition:** architecture diagrams and a table of every component (section 4), strengths, weaknesses and alternatives
   of each model (section 3.13), the other options behind each big decision (section 8), the challenges (section 9.1), risks
-  (section 11.4), the project's story (this section), the exact fine-tuning method (section 3.14) and every method with its proper
-  name (section 19).
+  (section 11.4), the project's story (this section), the exact fine-tuning method (section 3.14) every method with its proper
+  name (section 19), each resume bullet explained (section 17.1), and the plan for better models and more users (section 20).
 
 ### 18.4 Timeline
 
@@ -3160,7 +3416,7 @@ benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone
 | May 2026 | First version |
 | 3 December 2026 | Rebuilt pipeline, tests and the first guide |
 | 25 December 2026 | Benchmark, 8-bit model, new news sources, live deployment, redesign as StockN, fine-tuned FinBERT |
-| 26 December 2026 | Fine-tuned RoBERTa replaces FinBERT, currency check, and this extended guide |
+| 26 December 2026 | Fine-tuned RoBERTa replaces FinBERT, currency check, memory fix, and this extended guide |
 ---
 
 ## 19. Every method used, with its proper name
@@ -3256,7 +3512,9 @@ an interviewer would use, and where to find it.
 | Loads models only when first needed, then keeps them | **Lazy loading** and **memoisation** (`lru_cache`) | `load_summarizer` |
 | The pipeline reports progress through a function it's given | A **callback**, which keeps it independent of the page | `run_pipeline` |
 | Keeps reports for 15 minutes | A **cache with a time limit (TTL)** | `ReportStore` |
-| Builds one report at a time | A **mutual exclusion lock** (mutex) | `ReportStore.lock` |
+| Builds one report at a time | A **mutual exclusion lock** (mutex) | `one_at_a_time` |
+| Makes an update wait for a report in progress | Preventing a **race condition** | `forget_old_modules` |
+| Returns freed memory to the system | Reducing **heap fragmentation** (`malloc_trim`) | `give_back_memory` |
 | Checks the cache before and after waiting | **Double-checked locking** | `build_report` |
 | Writes the 8-bit model to a temporary folder, then renames it | An **atomic write** | `convert_model.py` |
 | Converts BART in a separate program | **Process isolation**, to give memory back | `converted_model_path` |
@@ -3291,3 +3549,157 @@ an interviewer would use, and where to find it.
 | "Quantisation-aware training" | BART was quantised after training |
 | "Real-time" | News is fetched when asked for, and a report can be up to 15 minutes old |
 | "Predicts the market" | It describes the tone of news |
+---
+
+## 20. Future scope: better models, more users, production
+
+Nothing in this section has been built. It's the plan, with the reason for each step and how to tell whether it worked. In an interview, say
+"I would" and not "I did".
+
+**The short answer:**
+
+> "I'd do three things. First, label real news articles, because my test set is short posts and I can't improve what I can't measure. Second, process each article once
+> in the background and store the result, so the work grows with the number of articles and not the number of users. Third, add monitoring, so I hear about a
+> problem before a visitor does."
+
+### 20.1 Making the tone model more accurate
+
+In the order I'd try them, most useful first:
+
+| Step | Why it should help | How to check |
+|---|---|---|
+| **1. Label 300 to 500 real news articles**, by two people | The current test is short posts, not articles. Everything below depends on this | Measure how often the two people agree (**Cohen's kappa**) |
+| **2. Look at the labels in the current data** | Some are debatable, such as "slashes stake" marked neutral. **Label noise** limits any model | Relabel a sample of the mistakes and count how many were really mistakes |
+| **3. Train on news sentences too**, such as Financial PhraseBank | Closes the gap between posts and news (**domain shift**) | Accuracy on the new article set |
+| **4. Fix known weak spots** with extra examples of inflation, losses and debt | The model is unsure when a rising number is bad | A small **challenge set** with only these cases |
+| **5. Handle class imbalance** with class weights or **focal loss** | Negative recall is the lowest, at 0.816 | Recall and macro F1 for each class |
+| **6. Tune the settings** (learning rate, layers trained, rounds), with several seeds | Only common starting values were used | Held-back macro F1, average and spread over seeds |
+| **7. Try stronger or finance-trained models**: DeBERTa-v3, RoBERTa-large, full fine-tuning, LoRA | More capacity | The same test, with a paired bootstrap |
+| **8. Combine models** (an **ensemble**), then teach one small model to copy it (**knowledge distillation**) | Often adds accuracy, and distillation keeps it fast | Accuracy against time and memory |
+| **9. Calibrate the confidence** (**temperature scaling**) | Scores are often too close to +1 or -1 | **Expected calibration error**, reliability chart |
+| **10. Score each company separately** (**aspect-based sentiment**) | "Apple fell while Microsoft rose" gets one mixed score today | A test set labelled for each company |
+
+**How much better could it get?** I wouldn't promise a number. At 89.6%, some of the remaining mistakes are probably label disagreements, so the realistic goal is
+better results on **news articles**, not a slightly higher score on posts.
+
+### 20.2 Making the summaries better
+
+| Step | Why | How to check |
+|---|---|---|
+| Fine-tune BART or PEGASUS on financial news summaries, perhaps with LoRA | BART learned from general news | ROUGE and people's ratings, before and after |
+| Check every claim with a **natural language inference (NLI)** model | Today only figures and currencies are checked | How many planted false claims it catches |
+| Compare names in the summary with the article (**named entity recognition**) | Catches the wrong company or person | The same planted-error test |
+| Write two summaries and keep the more faithful one (**reranking**) | Fewer mistakes without new training | Share of summaries with a flagged problem |
+| Group articles about one event (**clustering**), then summarise the group (**multi-document summarisation**) | One entry instead of four similar ones | People's ratings |
+| Ask people to rate accuracy and usefulness | ROUGE can't see meaning | Average rating and agreement |
+| Test a large language model as a third option | Better writing, but costs more and can also invent | The same benchmark, plus cost for each briefing |
+
+### 20.3 Better news and filtering
+
+- **Measure the filter:** label 200 kept and 200 dropped articles, then work out its precision and recall.
+- **Replace the weakest rules with a small classifier**, trained on those labels. Keep the rules as a safety net.
+- **Find rewritten repeats** with **sentence embeddings** and **cosine similarity**, stored in a **vector index** such as FAISS.
+- **Use a licensed news source.** RSS feeds are for personal use, and company searches are slow. This matters both legally and for speed.
+- **Link companies to tickers** (**entity linking**), so "NVDA" and "Nvidia" find the same news.
+
+### 20.4 Handling many users
+
+**What happens now:** one server does everything while the visitor waits, one briefing at a time. In the Linux rehearsal a 12-story briefing took 58 seconds, so the
+limit is **about 60 new briefings an hour**. Repeats within 15 minutes cost nothing.
+
+**The main change: process each article once, not once per visitor.**
+
+```mermaid
+flowchart LR
+    subgraph BG["In the background, all day"]
+        S["Scheduler"] --> F["Fetch new<br/>articles"]
+        F --> Q["Queue"]
+        Q --> W1["Worker 1<br/>BART, RoBERTa"]
+        Q --> W2["Worker 2<br/>BART, RoBERTa"]
+        W1 --> DB["Database<br/>articles and results"]
+        W2 --> DB
+    end
+    subgraph ON["When someone visits"]
+        U["Visitors"] --> LB["Load balancer"]
+        LB --> API["API servers<br/>no AI models"]
+        API --> C["Cache"]
+        C --> DB
+    end
+    M["Monitoring"] -.-> BG
+    M -.-> ON
+```
+
+**Why this scales:** on the live host, a story took about 2 seconds (1.5 for the summary and 0.4 for the tone). So 1,000 new articles a day need about **half an hour of work in total**,
+whether 10 or 100,000 people visit. A visit only reads stored results, which normally takes well under a second.
+
+| Part | Job | Possible tool |
+|---|---|---|
+| **Scheduler** | Looks for new articles every few minutes | Cron, Airflow |
+| **Message queue** | Holds waiting work, so a busy hour doesn't lose anything | Redis, RabbitMQ, SQS |
+| **Workers** | Run the models. Add more when the queue grows (**horizontal scaling**, **autoscaling**) | Docker containers on Kubernetes or a cloud service |
+| **Database** | Keeps articles, summaries, scores and history | PostgreSQL |
+| **Cache** | Answers the most common requests from memory | Redis |
+| **API** | Gives results to the page. Has no models, so it's small and quick (**stateless**) | FastAPI |
+| **Load balancer** | Spreads visitors over several API servers | Nginx, or a cloud one |
+| **Front end** | The page itself. Streamlit keeps a session for each visitor, which gets heavy | React or Next.js, with a **CDN** |
+
+**Making each worker faster:** summarise several stories together (**batching**), sort them by length, use **ONNX Runtime** or CTranslate2 for RoBERTa as well, and use a graphics card only if the queue
+keeps growing. On a processor, 8-bit models are usually the cheapest choice.
+
+### 20.5 What production needs besides scale
+
+| Area | What to add |
+|---|---|
+| **Monitoring** | Memory, errors, response time (**p50 and p95 latency**), queue length, and an alert when a limit is near |
+| **Model monitoring** | Watch the mix of positive, negative and neutral labels, average confidence and flagged summaries. A sudden change suggests **data drift** or a broken feed |
+| **Retraining** | A regular schedule, or when drift appears, always compared with the current model on a fixed test set |
+| **Model registry** | Every model version with its data, settings and scores (MLflow, or Hugging Face) |
+| **Safe releases** | Run a new model silently beside the old one (**shadow deployment**), then for a few visitors (**canary release**), with a quick way back (**rollback**) |
+| **CI/CD** | Run all tests on every push, and block a release if tests, accuracy or memory get worse |
+| **Containers** | The same Docker image on a laptop, in testing and in production |
+| **Reliability** | **Health checks**, automatic restarts, time limits, and a **circuit breaker** that stops calling a news source that keeps failing |
+| **Security** | **Rate limiting** for each visitor, HTTPS, keys in a secret manager, dependency updates |
+| **Privacy** | No searches linked to a person, and old logs deleted |
+| **Law** | News licences, clear "not financial advice" wording, and advice from a lawyer before adding signals or charging money |
+| **Feedback** | A "this looks wrong" button. Each report becomes a new test case or training example (**human in the loop**) |
+
+### 20.6 A realistic order
+
+| Stage | Users | What to do |
+|---|---|---|
+| **Now** | A few at a time | One free server, one briefing at a time |
+| **1. Reliable** | Tens | A small paid server, monitoring, automatic tests on each push, saved history |
+| **2. Fast** | Hundreds | Background processing, a queue and a database, so visitors don't wait |
+| **3. Better** | Hundreds | Labelled news articles, a retrained tone model, claim checking |
+| **4. Large** | Thousands or more | Several workers and API servers, autoscaling, a licensed news source, a new front end |
+
+**Why not build stage 4 now?** It costs money and time for users who don't exist yet. Building it early is called **over-engineering**.
+
+### 20.7 Could it ever predict prices?
+
+Only as a separate research project. It would need years of news with exact publishing times, matching prices, a test on later data the method never saw (**walk-forward
+validation**), trading costs, and protection against **look-ahead bias** (using information that wasn't known yet). Most simple signals disappear under these checks, so the app makes no such claim.
+
+### 20.8 Interview questions on this topic
+
+**Q: How would you improve accuracy?**
+Measure on the right data first. I'd label real news articles, then add news sentences to the training set, fix the weak spots I already know, and only then try larger models. Each step gets the same test and a
+paired bootstrap.
+
+**Q: How would you handle 100,000 users?**
+Separate reading from processing. Workers summarise and score each article once and store it. Visitors only read from a cache and a database. The AI work then depends on the number of articles, not the number of users.
+
+**Q: What if a big news day brings ten times more articles?**
+They wait in the queue while more workers start. If they still can't keep up, I'd process the most searched companies first and show how old the results are.
+
+**Q: How would you know the model is getting worse?**
+There are no labels in live use, so I'd watch signals: the mix of labels, average confidence, flagged summaries and visitor reports. I'd also label a small random sample every month to get a true accuracy.
+
+**Q: How would you release a new model safely?**
+Test it offline against the current one, run it silently on live articles, give it to a few visitors, then everyone. The old version stays ready for a rollback.
+
+**Q: Would you replace BART with a large language model?**
+I'd test it on the same benchmark, with the same fact checks, and compare the cost of each briefing. If I processed each article only once, the cost might be acceptable. I wouldn't switch only because it's newer.
+
+**Q: What would you do first with one month and a small budget?**
+Move to a server with more memory, add monitoring and automatic tests, process articles in the background, and label 300 articles.

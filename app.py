@@ -12,8 +12,15 @@ import streamlit as st
 sys.modules.pop("refresh", None)  # so that an update to refresh.py itself counts too
 import refresh
 
+notice = st.empty() if refresh.must_wait() else None
+if notice:
+    notice.info("StockN has just been updated. The new version opens as soon as a briefing in progress is finished, "
+                "usually within a minute.")
 if refresh.forget_old_modules():  # the code was updated while the server was running
     st.cache_resource.clear()
+if notice:
+    notice.empty()
+LOADED = sys.stockn_version  # the version of the code that this page is running
 
 import config
 import ui
@@ -51,14 +58,19 @@ def build_report(num: int, topic: str, use_mock: bool, max_stories: int) -> dict
     if report:
         return report
     bar = st.progress(0.0, text="Waiting for another report to finish...")
-    with store.lock:
+    with refresh.one_at_a_time():  # two BART runs at once would be too much for a small host
+        if refresh.version() != LOADED:  # updated while we waited: start again on the new code
+            st.session_state["again"] = (use_mock, topic, num, max_stories)
+            st.rerun()
         report = store.get(key)  # someone may have built it while we waited
         if not report:
+            load_models()
             report = run_pipeline(num, topic=topic or None, use_mock=use_mock, max_stories=max_stories,
                                   progress=lambda stage, f: bar.progress(min(f, 1.0), text=stage))
             live = report["articles"] and report["data_source"] != "Sample data"
             if live or use_mock:  # don't keep a failed fetch for 15 minutes
                 store.put(key, report)
+            refresh.give_back_memory()
             if report["articles"]:
                 save_report(report, generate_daily_summary(report))
     bar.empty()
@@ -240,9 +252,11 @@ st.html(ui.CSS)
 st.html(ui.masthead())
 go, topic, num, max_stories, use_mock = show_controls()
 
+if "again" in st.session_state:
+    go, (use_mock, topic, num, max_stories) = True, st.session_state.pop("again")
+
 if go:
     try:
-        load_models()
         report = build_report(num, topic, use_mock, max_stories)
         st.session_state.update(report=report, md=generate_daily_summary(report), asked_for_live=not use_mock)
     except Exception as e:

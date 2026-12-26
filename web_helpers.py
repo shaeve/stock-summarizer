@@ -2,7 +2,6 @@
 """Small helpers for showing text from the web safely in the Streamlit app."""
 import copy
 import re
-import threading
 import time
 from urllib.parse import quote, urlsplit
 
@@ -39,11 +38,9 @@ def public_report(report: dict) -> dict:
 
 
 class ReportStore:
-    """Finished reports shared by all visitors, plus a lock so only one report is
-    built at a time. Two BART runs at once would double the load on a small host."""
+    """Finished reports shared by all visitors."""
 
     def __init__(self, ttl: float = 900, max_entries: int = 20, clock=time.time):
-        self.lock = threading.Lock()
         self._ttl, self._max, self._clock, self._items = ttl, max_entries, clock, {}
 
     def get(self, key):

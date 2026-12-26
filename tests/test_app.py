@@ -1,6 +1,8 @@
 """Runs the real Streamlit page without a browser, with the models stubbed out."""
 import os
 import sys
+import threading
+import time
 
 import pytest
 from streamlit.testing.v1 import AppTest
@@ -69,6 +71,30 @@ def test_story_filter_keeps_numbers_and_handles_none(app):
 
 def test_says_so_when_live_news_is_down(app):
     assert "could not be reached" in _generate(app).warning[0].value
+
+
+def test_an_update_while_waiting_does_not_lose_the_request(app, monkeypatch):
+    import streamlit as st
+
+    runs, real, restarts, rerun = [], pipeline.run_pipeline, [], st.rerun
+    monkeypatch.setattr(st, "rerun", lambda: (restarts.append(1), rerun()))
+    monkeypatch.setattr(pipeline, "run_pipeline", lambda *a, **k: runs.append(sys.stockn_version) or real(*a, **k))
+    file = os.path.join(refresh.ROOT, "config.py")
+    before, pages = os.stat(file), []
+    press = threading.Thread(target=lambda: pages.append(_press(app, "Show a sample briefing")))
+    try:
+        with refresh.one_at_a_time():  # another visitor's report is being built
+            press.start()
+            time.sleep(2)
+            os.utime(file, ns=(before.st_atime_ns, before.st_mtime_ns + 10**9))
+            sys.stockn_version = refresh.version()  # as if the new code was loaded, but keep the stubs
+        press.join(20)
+    finally:
+        os.utime(file, ns=(before.st_atime_ns, before.st_mtime_ns))
+    page = pages[0]
+    assert not page.exception and not page.error and '<p class="sn-mood">Positive</p>' in _html(page)
+    assert "again" not in page.session_state and len(runs) == 1
+    assert restarts == [1]  # it did not carry on with the old code
 
 
 def test_unknown_company_shows_no_samples(app):

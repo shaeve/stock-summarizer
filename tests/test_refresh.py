@@ -1,4 +1,5 @@
 import sys
+import threading
 import weakref
 
 import refresh
@@ -44,3 +45,30 @@ def test_old_models_are_let_go(monkeypatch, tmp_path):
     file.write_text(file.read_text() + "# changed\n")
     refresh.forget_old_modules()
     assert model() is None and load.cache_info().currsize == 0
+
+
+def test_an_update_waits_for_the_report_being_built(monkeypatch, tmp_path):
+    # Otherwise that report loads the old models again, next to the new ones.
+    file = _project(monkeypatch, tmp_path)
+    refresh.forget_old_modules()
+    import sample_settings
+    file.write_text("VALUE = 1\nNEW = 22\n")
+    update = threading.Thread(target=refresh.forget_old_modules)
+    assert not refresh.must_wait()
+    with refresh.one_at_a_time():
+        assert refresh.must_wait()
+        update.start()
+        update.join(0.3)
+        assert update.is_alive() and sys.modules["sample_settings"] is sample_settings
+    update.join(5)
+    assert not update.is_alive() and "sample_settings" not in sys.modules
+
+
+def test_the_lock_outlives_an_update():
+    lock = refresh.one_at_a_time()
+    sys.modules.pop("refresh")
+    import refresh as newer
+    try:
+        assert newer is not refresh and newer.one_at_a_time() is lock
+    finally:
+        sys.modules["refresh"] = refresh
