@@ -2604,6 +2604,7 @@ The same briefing with the models already in the volume took 44 seconds. It was 
 
 **The automatic tests** need no commands. After a push, open the **Actions** tab on GitHub. A green tick means that all 146 tests passed on Python 3.11 and 3.14,
 and that the Docker image was built, its AI libraries loaded and its page answered. A red cross opens the log with the failing test.
+The first run, on 27 December 2026, passed. The three jobs run side by side, and the longest one, the Docker check, took about two and a half minutes.
 
 **Deploy to Streamlit Community Cloud (free):** push to GitHub, sign in at
 share.streamlit.io, create an app pointing at `app.py`, and press Deploy. No secrets are
@@ -2938,7 +2939,7 @@ The same tests run on GitHub after every push, on Python 3.11 and 3.14.
 
 **Q: What does your CI do, exactly?**
 CI means continuous integration: checking every change automatically. On each push, GitHub Actions starts three clean Linux machines. Two install the packages and run all 146
-tests, on the oldest and newest Python I support. The third builds the Docker image, loads the AI libraries, starts it and waits for the page to answer.
+tests, on the oldest and newest Python I support. The third builds the Docker image, loads the AI libraries, starts it and waits for the page to answer. The whole check takes about three minutes.
 
 **Q: Does a failed test stop the live app from updating?**
 Not today. Streamlit watches the main branch itself, so a failure warns me but doesn't block. The fix is to work on a branch and use a **branch protection** rule that only
