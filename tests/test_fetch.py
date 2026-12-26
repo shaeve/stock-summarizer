@@ -239,3 +239,10 @@ def test_headings_and_links_glued_to_a_paragraph_are_separated(monkeypatch):
     sentences = split_sentences(strip_boilerplate(fetch_news.fetch_full_article("https://x.com/a")))
     assert sentences[:3] == ["Ueda's comments have limited impact.", "Bank of Japan Governor Kazuo Ueda spoke on Thursday.",
                              "Sales of the iPhone and eBay shares rose."]
+
+
+def test_a_heading_in_capitals_is_separated(monkeypatch):
+    glued = "RATESOvernight index swap rates surged on Thursday. Shares of HDFCBank and BlackRock rose too. " * 5
+    _page(monkeypatch, f'<script type="application/ld+json">{json.dumps({"articleBody": glued})}</script>')
+    assert fetch_news.fetch_full_article("https://x.com/a").startswith(
+        "RATES. Overnight index swap rates surged on Thursday. Shares of HDFCBank and BlackRock rose too.")

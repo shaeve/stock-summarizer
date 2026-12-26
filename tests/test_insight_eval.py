@@ -1,5 +1,7 @@
 from evaluation import evaluate_all, extract_numbers, number_faithfulness
 import sentiment
+import pytest
+
 from insight import before_you_decide, detect_sectors, generate_market_insight
 from sentiment import aggregate
 
@@ -117,3 +119,84 @@ def test_a_curly_quote_ends_a_sentence():
     from summarizer import trim_to_sentence
     text = "Shares fell 3%. The CEO said \u201cdemand is strong.\u201d"
     assert trim_to_sentence(text) == text
+
+
+@pytest.mark.parametrize("text", [
+    "Its bromine production declined 35% from the peak on weather disruptions.",
+    "\u201cWe believe bromine prices have bottomed out after a very long decline.\u201d",
+    "Likewise, Kodak's share price has surged from $8.87 to $11.16 per share.",
+    "As a result, Tesla shares fell 4% in heavy trading on Thursday.",
+    "The company still reported record services revenue for the latest quarter.",
+    "The company's market cap moved past rivals as investors bet on more spending.",
+    "On Thursday the company reported record services revenue for the quarter.",
+    "Brokerage JM Financial remains bullish on the stock and sees 23.9% upside.",
+    "The recent AI-powered cyberattacks have put doubt in the companies' management of data.",
+    "Shares have lost about 9.8% in that time frame, underperforming the S&P 500.",
+    "The PSU stock closed 0.48% higher at 146.70 rupees per share on Thursday.",
+    "Shares of the precision engineering and manufacturing firm gained 208.5% so far this year.",
+    "The upside coincides with the growing demand for cybersecurity solutions worldwide.",
+    "The expansion comes as India is projected to become the third-largest used-car market.",
+    "The move comes at a difficult time for SoftBank, which faces higher borrowing costs.",
+    "A sustained move above 93.00 could open the door towards higher levels, Pabari added.",
+    "The two countries agreed to cut tariffs on farm goods from January.",
+    "Bromine production fell 35% on weather. \u201cWe believe prices have bottomed out.",
+    "Key Takeaways - Micron and Nvidia drive half of all expected earnings growth.",
+    "Dow Jones | Nasdaq | S&P 500 Live: US stock futures rise in thin trading.",
+])
+def test_a_quote_that_leans_on_other_sentences_is_skipped(text):
+    assert not sentiment.quotable(text, "", 1) and not sentiment.quotable(text, "", -1)
+
+
+@pytest.mark.parametrize("text", [
+    "Shares of Northern Arc Capital closed higher on Thursday, extending recent gains.",
+    "Analysts at Citi said Nvidia told them the company expects record orders next year.",
+    "The stock market rose in a short Christmas week on hopes of lower rates.",
+    "The dollar index edged up on Friday, heading for its best year since 2022.",
+    "Infosys shares have gained 33% this year, while the stock is up 35% over one year.",
+    "Brokerage firm Jefferies is bullish on AU Small Finance Bank shares for the long term.",
+    "The brokerage firm Jefferies raised its target for Tata Motors to a record high.",
+    "The decision by the Federal Reserve to cut rates lifted technology shares on Thursday.",
+    "The Indian rupee logged its sharpest weekly decline since the middle of September.",
+    "Tesla's profit beat estimates as the company sold more cars in Europe.",
+    "\u201cDemand is stronger than ever,\u201d Nvidia chief executive Jensen Huang said on Thursday.",
+])
+def test_a_quote_that_names_its_subject_is_kept(text):
+    assert sentiment.quotable(text, "", 1)
+
+
+def _best(monkeypatch, title, scores):
+    monkeypatch.setattr(sentiment, "split_sentences", lambda text: list(scores))
+    monkeypatch.setattr(sentiment, "score_sentences", lambda ss: [
+        {"positive": scores.get(s, 0), "negative": 0, "neutral": 0} for s in ss])
+    return sentiment.analyze_all_sentiments([{"title": title, "text": "x"}])[0]["best"]["text"]
+
+
+def test_a_quote_about_the_headline_is_preferred(monkeypatch):
+    # From a real story, where the other company's sentence was quoted.
+    other = "Carlsberg India shares close 18.54% higher as brokerages start coverage."
+    own = "UJIN Pharma made a positive start on Thursday and settled with a gain of 9 per cent."
+    title = "UJIN Pharma shares end with 9% listing gains"
+    assert _best(monkeypatch, title, {other: 0.99, own: 0.9}) == own
+    assert _best(monkeypatch, title, {other: 0.99, own: 0.55}) == other  # much weaker, so not worth it
+    assert _best(monkeypatch, title, {other: 0.7, own: 0.48}) == other  # 0.48 is too weak to be shown at all
+    # "Shares" and "gains" are in most headlines, so they don't count as being about the story.
+    assert _best(monkeypatch, "Tesla shares post gains", {other: 0.99, "Oil shares posted gains on Friday in thin trading.": 0.9}) == other
+
+
+def test_a_rating_must_name_the_share():
+    text = "Elara Securities has initiated coverage with a buy rating and a target price of 560 rupees."
+    assert not sentiment.quotable(text, "Carlsberg Share Price Highlights", 1)
+    assert sentiment.quotable(text.replace("coverage", "coverage of Carlsberg"), "Carlsberg Share Price Highlights", 1)
+
+
+def test_shares_extending_losses_is_bad_news():
+    text = "Infosys shares fell 2% on Thursday, extending losses to a second session."
+    assert sentiment.quotable(text, "", -1)
+    assert not sentiment.quotable("Paytm's losses narrowed sharply in the September quarter, filings showed.", "", -1)
+
+
+def test_sentences_are_split_at_curly_quotes():
+    from preprocess import split_sentences
+    text = "Output fell 35%. \u201cPrices have bottomed out.\u201d Shares rose 3%. He asked, \u201cWhy now?\u201d and left."
+    assert split_sentences(text) == ["Output fell 35%.", "\u201cPrices have bottomed out.\u201d", "Shares rose 3%.",
+                                     "He asked, \u201cWhy now?\u201d and left."]

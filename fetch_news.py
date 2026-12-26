@@ -150,8 +150,9 @@ def _body_from_data(page_data: list) -> str:
                         and str(part.get("isAccessibleForFree")).lower() != "false"):
                     # Paragraphs and headings are often joined without a space: "riskier assets.MSCI Inc. gained",
                     # "limited impactBank of Japan". (iPhone and eBay have only one small letter in front.)
+                    # Headings in capitals too: "RATESOvernight". Five letters or more, so HDFCBank stays.
                     text = re.sub(r"(?<=[a-z0-9%)][.!?:])(?=[A-Z])", " ", _plain(part["articleBody"]))
-                    return re.sub(r"\b([a-z]{2,})(?=[A-Z][a-z])", r"\1. ", text)
+                    return re.sub(r"\b([a-z]{2,}|[A-Z]{5,})(?=[A-Z][a-z])", r"\1. ", text)
     return ""
 
 

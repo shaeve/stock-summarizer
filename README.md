@@ -290,7 +290,7 @@ To test another model, set `SENTIMENT_MODEL` first, for example to `ProsusAI/fin
 | Was BART's lead over a simple method just luck? | A paired bootstrap. The 95% range is above zero on all three scores |
 | Rising inflation and funds that bet against a share were quoted as good news | Rules that skip these, with a test for each |
 | An update could leave the live app on old code, or hold two sets of models in memory | It reloads its own code, waits for a briefing in progress, and lets go of the old models first |
-| Quotes were cut off or made no sense alone | Only complete sentences that stand on their own are quoted |
+| Quotes were cut off, or didn't say who they were about ("Its production fell") | Only clear, complete sentences are quoted, preferably about the headline's subject. Confusing quotes went from 22 of 84 to 4 of 77, checked by hand on 88 live stories |
 | A company search could say "no news" when the search itself had failed | Separate messages for no news, a busy search and pages that can't be opened |
 | Most Economic Times stories were read only as short descriptions | The article text is also taken from the page's JSON-LD: 18 of 20 stories in full, up from 8 |
 | One slow web page could hold up everybody's briefing | Each page gets at most 15 seconds and 3 MB |
@@ -373,6 +373,7 @@ What to expect:
 * RSS feeds are offered for personal, non-commercial use, so check each publisher's
   terms before turning this into a commercial product.
 * BART can still hallucinate. The checks catch wrong figures, sizes and currencies, not wrong names or claims.
+* A few quotes still need their article to make sense, so each one names its story.
 * Sector tagging and filtering are keyword-based.
 
 ## Models

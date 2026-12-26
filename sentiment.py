@@ -10,6 +10,7 @@ import re
 from functools import lru_cache
 
 import config
+from insight import FACT_SCORE
 from preprocess import split_sentences
 
 LABELS = ("positive", "negative", "neutral")
@@ -96,8 +97,39 @@ def analyze_sentiment(text: str, title: str = "") -> dict:
 
 # ---- Which sentences may be quoted under "Before you decide" ----
 QUOTE_WORDS = (7, 45)
-# Case matters here: "It rose" needs context, "IT stocks rose" does not.
-_NEEDS_CONTEXT = re.compile(r"^(\d|(He|She|It|They|This|That|These|Those|But|And|So|However)\b)")
+# Openings that point back to the sentence before. Case matters: "It rose" needs context, "IT stocks rose" does not.
+_NEEDS_CONTEXT = re.compile(
+    r"^[\"'\u201c\u2018]?(\d|(He|She|It|They|We|I|You|His|Her|Its|Their|Our|My|This|That|These|Those|Such|Both|Another|"
+    r"But|And|So|Or|Yet|Still|Also|Then|Thus|Hence|However|Likewise|Similarly|Meanwhile|Moreover|Furthermore|"
+    r"Additionally|Besides|Instead|Nevertheless|Nonetheless|Therefore|Consequently|Conversely|Separately|"
+    r"As a result|As such|In addition|In contrast|In turn|For example|For instance|That said|"
+    r"On the other hand|At the same time|"
+    r"The (?:latter|former|same|other|two|three|pair|duo))\b|"
+    # "The move comes as..." needs context, "The decision by the Fed..." does not.
+    r"The (?:[a-z]+ )?(?:move|decision|deal|announcement|increase|decline|drop|rise|fall|gain|rally|upside)s?\b"
+    r"(?! (?:in|of|by|at|to|for|between)\b)|"
+    r"The \w+ (?:comes?|came) (?:as|at|after|amid|on)\b|"
+    r"Shares (?:have|has|had|are|were)\b)")
+_POINTS_BACK = re.compile(r"\bthat (?:time|timeframe|period)\b|\b(?:on|in|of) the (?:stock|shares)\b(?! (?:market|exchange))|"
+                          r"\badded\.?$", re.I)
+# "The company" is only clear if a name comes first ("Tesla's profit rose as the company sold more cars")
+# or right after ("the brokerage firm Jefferies").
+_UNNAMED = re.compile(r"\b[Tt]he (?:(?:(?:[a-z][\w-]*|[A-Z]{2,4}) ){0,4}(?:company|firm|stock|bank|lender|brokerage|"
+                      r"(?:auto|car|chip|drug)maker|retailer|miner|insurer|airline|startup|conglomerate)|"
+                      r"companies|firms|shares|group|(?:benchmark |broader )?index)\b(?! (?:market|exchange|firm|company|[A-Z]))")
+_NAME = re.compile(r"(?<!^)(?<![\"'\u201c\u2018])\b(?!(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day|January|February|March|April|"
+                   r"May|June|July|August|September|October|November|December)[A-Z][a-z]{2,}|"
+                   r"^(?!The\b)[A-Z]\w+(?=['\u2019]s\b| (?:shares|stock)\b)")
+_PAGE_FURNITURE = re.compile(r" \| |\bkey (?:takeaways|points)\b", re.I)
+_RATING = re.compile(r"\b(?:target price|price target|buy rating|sell rating|initiated coverage)\b", re.I)
+# Words found in so many headlines that sharing one doesn't mean a sentence is about the same thing.
+_COMMON = frozenset("""
+    about after ahead amid analyst before brokerage buy call company crore day down drop end expect fall fell firm
+    from gain higher high hold investor into jump lakh last live long loss lower low market month more most near new
+    news next over per percent price rally rating record report rise rose say sell share should stock surge target than
+    that the their this today top trade trading under week what when which will with year yesterday
+    monday tuesday wednesday thursday friday
+""".split())
 _CUT_OFF = re.compile(r"\u2026|\.\.\.|\b(jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec|"
                       r"rs|mr|mrs|ms|dr|inc|corp|ltd|co|no|vs|u\.s)\.\W*$", re.I)
 # Funds and traders that gain when a share falls: their good news is bad news.
@@ -105,11 +137,42 @@ _BETS_AGAINST = re.compile(r"\b(inverse|short[- ]sellers?|short(?=[^.]*\bETFs?\b
 
 # Tone models tend to read "rose to a high" as good news even when the thing rising is bad.
 _BAD_WHEN_UP = re.compile(r"\b(inflation|cpi|pce|consumer prices|unemployment|jobless|layoffs|job cuts|"
-                          r"defaults?|bad loans|npas?|deficit|net loss|losses)\b", re.I)
+                          r"defaults?|bad loans|npas?|deficit|net loss|"
+                          r"(?<!extend )(?<!extended )(?<!extending )(?<!pared )(?<!paring )losses)\b", re.I)
 _UP = re.compile(r"\b(rose|rises?|rising|risen|jump\w*|climb\w*|surg\w*|soar\w*|accelerat\w*|increas\w*|"
                  r"widen\w*|grew|higher|hotter|highs?)\b", re.I)
 _DOWN = re.compile(r"\b(fell|falls?|falling|fallen|drop\w*|declin\w*|eas(?:ed|es|ing)|cool\w*|slow\w*|"
                    r"narrow\w*|shrank|lower|lows?)\b", re.I)
+
+
+def _leans_on_context(text: str) -> bool:
+    """True if a reader who sees only this sentence can't tell who or what it is about."""
+    if _NEEDS_CONTEXT.match(text) or _POINTS_BACK.search(text) or _PAGE_FURNITURE.search(text):
+        return True
+    if text.count("\u201c") != text.count("\u201d") or text.count('"') % 2:
+        return True  # half of a quotation
+    unnamed = _UNNAMED.search(text)
+    return bool(unnamed) and not _NAME.search(text[:unnamed.start()])
+
+
+def _topic_words(text: str) -> set:
+    words = (re.sub(r"['\u2019]s$", "", w) for w in re.findall(r"[a-z0-9][\w'\u2019&-]{2,}", text.lower()))
+    return {w.rstrip("s") for w in words if w not in _COMMON and w.rstrip("s") not in _COMMON}
+
+
+def _about_headline(text: str, title: str) -> bool:
+    return bool(_topic_words(text) & _topic_words(title))
+
+
+def _clearest(sentences: list, title: str, sign: int) -> dict | None:
+    """The strongest good (sign 1) or bad (sign -1) sentence that can be quoted. One that mentions
+    something from the headline is preferred, unless it is much weaker."""
+    ranked = sorted((s for s in sentences if quotable(s["text"], title, sign)), key=lambda s: -sign * s["score"])
+    for s in ranked:
+        close = abs(ranked[0]["score"] - s["score"]) <= 0.25 and sign * s["score"] >= FACT_SCORE
+        if close and _about_headline(s["text"], title):
+            return s
+    return ranked[0] if ranked else None
 
 
 def quotable(text: str, title: str, sign: int) -> bool:
@@ -120,10 +183,12 @@ def quotable(text: str, title: str, sign: int) -> bool:
     """
     if not QUOTE_WORDS[0] <= len(text.split()) <= QUOTE_WORDS[1]:
         return False
-    if _CUT_OFF.search(text) or _NEEDS_CONTEXT.match(text) or _BETS_AGAINST.search(text):
+    if _CUT_OFF.search(text) or _leans_on_context(text) or _BETS_AGAINST.search(text):
         return False
     if title and title.lower().rstrip(".!? ") in text.lower():
         return False
+    if title and _RATING.search(text) and not _about_headline(text, title):
+        return False  # "Elara has a buy rating and a target price of 560": on which share?
     return not (_BAD_WHEN_UP.search(text) and (_UP if sign > 0 else _DOWN).search(text))
 
 
@@ -150,7 +215,6 @@ def analyze_all_sentiments(articles: list) -> list:
         body = [{"text": s, "score": round(r["positive"] - r["negative"], 3)}
                 for s, r in zip(flat[start + skip:start + n], rows[start + skip:start + n])]
         title = a.get("title") or ""
-        result["best"] = max((b for b in body if quotable(b["text"], title, 1)), key=lambda b: b["score"], default=None)
-        result["worst"] = min((b for b in body if quotable(b["text"], title, -1)), key=lambda b: b["score"], default=None)
+        result["best"], result["worst"] = _clearest(body, title, 1), _clearest(body, title, -1)
         out.append(result)
     return out

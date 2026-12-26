@@ -751,7 +751,7 @@ free host has.
 | `train_tone.py` | Cleans the training posts, fine-tunes RoBERTa, saves the trained layers to `model/` |
 | `benchmark_tone.py` | Measures tone accuracy on 2,194 posts labelled by people |
 | `benchmark.py` | Measures BART against human-written summaries and Lead-3 |
-| `tests/` | 110 automated tests, with the big models replaced by stand-ins |
+| `tests/` | 146 automated tests, with the big models replaced by stand-ins |
 
 ### 4.4 How the files depend on each other
 
@@ -780,6 +780,7 @@ flowchart TD
     summ --> pre
     summ --> evalu
     sent --> pre
+    sent --> insight
 ```
 
 `config.py` is left out, because nearly every file reads it. Two things to notice:
@@ -1068,7 +1069,8 @@ This replaced plain substring checks (`"eth" in text`), which were a serious bug
 4. Caps at 4000 characters.
 
 **`split_sentences(text)`**: splits after `.`, `!` or `?` when followed by
-whitespace and then a capital letter, digit or quote. That rule avoids splitting
+whitespace and then a capital letter, digit or quote mark (straight or curly). It also splits after a full stop
+inside closing quote marks. That rule avoids splitting
 "3.5%" (no space after the dot) and most mid-sentence dots. Simple but good enough;
 it's used by boilerplate stripping, quality checks, sentiment and the Lead-N
 fallback.
@@ -1242,7 +1244,7 @@ With no sentences it returns NEUTRAL with score 0.
    article where its sentences start, how many there are and their weights (`plan`).
 3. Score the whole list in batches (efficient), then slice the results back per article.
 4. Aggregate each slice.
-5. Keep each article's most positive and most negative quotable sentence (`best` and `worst`).
+5. Keep each article's most positive and most negative quotable sentence (`best` and `worst`), chosen by `_clearest`.
    "Before you decide" quotes these.
 
 **Why sentence-level instead of the whole article?**
@@ -1313,8 +1315,18 @@ labels, so a 51%-positive article counted the same as a 99%-positive one. Using
 - **Quoted, not rewritten.** The sentences come straight from the articles, not from BART, so there is nothing
   for a model to make up.
 - **Only sentences that make sense alone** (`quotable` in `sentiment.py`): 7 to 45 words, not cut off, not a repeat of the
-  headline, and not starting with a number or words like "He" or "This". Sentences about funds that bet against a share are
-  skipped, because their gains are bad news for it. If the best one fails, the next-best is used.
+  headline, and clear to somebody who hasn't read the sentence before. These are skipped, and the next-best is used:
+
+  | Skipped | Example |
+  |---|---|
+  | Openings that point back | "Its production fell", "Likewise, ...", "The move comes as ..." |
+  | A company or share without a name | "The company's revenue rose 20%". Kept: "Tesla's profit rose as the company sold more cars" |
+  | A rating that doesn't say for which share | "Elara has a buy rating and a target price of 560" |
+  | Half of a quotation, or page furniture | "Key Takeaways - ..." |
+  | Funds that bet against a share | Their gains are bad news for it |
+
+- **About the story's own subject** (`_clearest`): a sentence that shares a word with the headline is preferred, if its score is
+  within 0.25 of the strongest one and still at least 0.5. Words found in most headlines, such as "shares", don't count (`_topic_words`).
 - **A guard for "up is bad" measures.** In a live test, the first model (FinBERT) called rising inflation good news. A sentence about
   inflation, unemployment, layoffs, losses or bad loans is now left out of the good side if it says they rose, and out
   of the bad side if it says they fell. The guard only affects which sentences are quoted. The tone scores still
@@ -1570,7 +1582,7 @@ later, but a host still counts it as used.
 
 ### `tests/`: automated tests (pytest)
 
-110 tests, under a minute, no model downloads or internet needed:
+146 tests, under a minute, no model downloads or internet needed:
 
 - `test_preprocess.py`: whole-word matching (the "whether"/"transport" cases), crypto
   still blocked, the 2-keyword rule, live false positives (bail story, book list)
@@ -1578,7 +1590,7 @@ later, but a host still counts it as used.
   stripping, near-duplicate removal, and filter stats adding up.
 - `test_insight_eval.py`: positive and mixed moods, empty input, sector whole-word
   matching ("chairman" ≠ AI), "Before you decide" (both sides shown, weak sentences left out, headlines never
-  quoted, warnings), probability aggregation, number extraction and
+  quoted, no quotes that need the sentence before them, warnings), probability aggregation, number extraction and
   faithfulness, and evaluation alignment.
 - `test_currency.py`: swapped currency signs are caught, correct amounts in many spellings are left alone, and the
   reader gets the article's own sentences instead.
@@ -2310,8 +2322,17 @@ project.
     I downloaded again came from The Economic Times. **Cause:** the app read `<p>` paragraphs, and that site keeps its article text elsewhere.
     **Fix:** if the paragraphs give too little, use the article text in the page's JSON-LD. **Checked:** on 20 of its live stories, full texts went from 8 to
     18, and no text from the other four sites changed. The next live briefing then showed a quote made of a link, a heading and a
-    paragraph stuck together, so these are now separated. A few remain (about 1 sentence in 80), because "RatesOvernight" looks just like "SoftBank". **Lesson:** a
+    paragraph stuck together, so these are now separated. A few remain (about 1 sentence in 80), because "RatesOvernight" looks just like "SoftBank" (headings in capitals, like "RATESOvernight", are separated). **Lesson:** a
     warning meant for readers can also show the developer what to fix, and a fix needs a look at its real output.
+
+25. **Clean quotes that still made no sense.** The live page quoted "Its bromine production declined 35%", without saying whose. **Causes:** the rule
+    knew "It" but not "Its", nothing looked for "the company" without a name, and the sentence splitter didn't know curly quote marks, so
+    two sentences were joined. **Fix:** the rules in section 5 (`insight.py`). Banning words wasn't enough, though: in a story about UJIN Pharma the app quoted
+    a clear sentence about Carlsberg. So it now prefers a sentence that mentions something from the headline. **Checked:** I read every quote from 88 live
+    stories, before and after. Vague or wrongly joined quotes went from 22 of 84 to 4 of 77. **Be honest about it:** I judged them myself and
+    improved the rules on those same stories, so new stories may do a little worse. **The cost:** 7 fewer quotes, because no quote is better than a confusing one.
+    **Also found:** "shares fell, extending losses" was never quoted as bad news, because a rule for "losses narrowed" caught it. **Lesson:** test a rule on
+    real text that it hasn't seen, and look for a better signal before adding more exceptions.
 
 **What the code review was for.** Stories 20 to 23 came from one review of the whole code base, along with 16 smaller points. Among them: a
 briefing with no title that stayed on the page after a failed search, an API key that could appear in an error message, and "$2.5
@@ -2457,6 +2478,7 @@ Caveats to say out loud:
 - The app gives **article-level** sentiment. An article saying "Apple fell while
   Microsoft rose" gets one mixed score instead of one per company.
 - Full-precision BART on a CPU is slow (≈ 4-8 s per article). The 8-bit model took about 1.5 s on the live host.
+- A few quotes under "Before you decide" still need their article to make sense: 4 of 77 when I checked by hand (section 9.2, story 25).
 - The tone model is unsure about rising numbers that are bad news, such as inflation (section 7.6).
 - The free host sleeps when unused, and forgets past reports when it restarts.
 - Each article is summarised separately; there's no single combined summary
@@ -2512,7 +2534,7 @@ streamlit run app.py          # web app at http://localhost:8501
 python main.py --mock         # CLI with sample data
 python main.py --topic Nvidia # CLI, one company
 pip install -r requirements-dev.txt
-pytest                        # 110 tests
+pytest                        # 146 tests
 python benchmark.py           # reference-based ROUGE
 python benchmark_tone.py      # tone accuracy against human labels
 python train_tone.py          # fine-tune RoBERTa again (about 90 minutes)
@@ -2816,6 +2838,14 @@ reports in a shared database, and prepare the popular ones in advance.
 Each failure has a planned answer (section 4.7). If the result is still honest, it carries on. If it's weaker, it says so. If it
 would be wrong, it stops.
 
+**Q: How do you choose which sentences to quote?**
+The tone model scores each sentence. I keep the ones that are clearly good or bad (0.5 or more), drop those that need the sentence before them, such as "Its
+production fell", and prefer one that mentions something from the headline. On 88 live stories, confusing quotes went from 22 of 84 to 4 of 77, judged by me.
+
+**Q: Why rules, and not another AI model, to decide if a sentence makes sense alone?**
+The proper name for the problem is **coreference resolution**: working out what "its" or "the company" refers to. A model for that would need more memory than the
+free host has, and it could also link the wrong company, which is worse than leaving a quote out. My rules take no time, and each one has a test.
+
 **Q: Your figure check passed a summary with a wrong price. How?**
 The number was right but the currency wasn't: £481.10 instead of $481.10. I found it by reading the live site. Now the currency is
 compared too, and such a summary is replaced. It caught all 42 signs I swapped on purpose, with no false alarms on 177 summaries.
@@ -2838,7 +2868,7 @@ documents the format. Earlier the key was in the code; I removed it and the key
 should be rotated.
 
 **Q: How did you test it?**
-110 pytest tests covering filtering edge cases (including regression tests for real
+146 pytest tests covering filtering edge cases (including regression tests for real
 bugs), news fetching, aggregation, evaluation, the web page and an end-to-end pipeline run
 with the models stubbed via monkeypatch. Plus full runs on real models with sample and live data.
 
@@ -3417,7 +3447,7 @@ A real number attached to the wrong thing, a wrong name, or "rose" instead of "f
 **Q: Does catching 42 of 42 mean it's perfect?**
 No. Those were simple swaps that I made. It shows the check works on the kind of mistake it was built for.
 
-**Q: What do the 110 tests cover?**
+**Q: What do the 146 tests cover?**
 Cleaning, filtering, fetching, tone rules, the checks, training helpers, the page itself, and the whole pipeline. The AI models are replaced by simple stand-ins, so the tests are quick and always give the same result.
 
 #### Questions about the whole project
@@ -3472,7 +3502,7 @@ flowchart TD
 | **5. Redesign** | It looked like every other demo and didn't say how it helps | The StockN page, tone chart, **Before you decide**, a visitor guide | A briefing with a purpose |
 | **6. Fine-tune** | 72.0% was too low | Leakage check, FinBERT training, then RoBERTa | 86.4%, then 89.3% |
 | **7. Live checks** | Real use shows what tests don't | A reload fix, freed memory, a currency check | An app that survives updates and catches wrong prices |
-| **8. Review** | Fresh eyes find what the author misses | A review of the whole code: 20 findings fixed, a stricter accuracy test, full Economic Times articles | 89.3% that can be defended, and 110 tests |
+| **8. Review** | Fresh eyes find what the author misses | A review of the whole code: 20 findings fixed, a stricter accuracy test, full Economic Times articles | 89.3% that can be defended, and quotes that make sense alone |
 
 **Why this order?** Each stage needed the one before it. Without tests, the rebuild could have broken things unnoticed. Without the
 benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone test, nobody would have seen the 72.0%.
@@ -3489,7 +3519,7 @@ benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone
 | Article text | Paragraphs only, with no limit on slow pages | Paragraphs, then JSON-LD, with a limit on time and size |
 | Summary checks | ROUGE against the article | Also figures, their size (million or billion), currencies, and a human-written benchmark |
 | Where it runs | One laptop | Online for anyone, or on a laptop |
-| Tests | None | 110 |
+| Tests | None | 146 |
 
 ### 18.3 What changed since the earlier guide
 
@@ -3511,13 +3541,14 @@ benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone
 - The live deployment and its measured results (sections 10 and 12).
 - Quantisation and the bootstrap explained from the basics (sections 3.12 and 7.7).
 - What is and isn't checked about the articles, and what hasn't been measured (sections 7.8 and 7.9).
-- More bug stories, now 24 in total (section 9.2), and more interview questions (section 13).
+- More bug stories, now 25 in total (section 9.2), and more interview questions (section 13).
 - Resume lines and a demo script (section 17).
 - **A tone model trained for this project**: 72.0% to 86.4% (FinBERT) to 89.3% (RoBERTa), with the full story in section 7.6.
 - A check for wrong currencies in summaries (sections 7.3 and 9).
 - A code review with 20 findings, all fixed, including a corrected accuracy (section 9.2, stories 20 to 23).
 - Full text from The Economic Times, and a limit on slow pages (section 9.2, stories 22 and 24).
-- 110 automated tests.
+- Quotes that name what they are about (section 9.2, story 25).
+- 146 automated tests.
 - **This edition:** architecture diagrams and a table of every component (section 4), strengths, weaknesses and alternatives
   of each model (section 3.13), the other options behind each big decision (section 8), the challenges (section 9.1), risks
   (section 11.4), the project's story (this section), the exact fine-tuning method (section 3.14), every method with its proper
@@ -3530,7 +3561,7 @@ benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone
 | May 2026 | First version |
 | 3 December 2026 | Rebuilt pipeline, tests and the first guide |
 | 25 December 2026 | Benchmark, 8-bit model, new news sources, live deployment, redesign as StockN, fine-tuned FinBERT |
-| 26 December 2026 | Fine-tuned RoBERTa replaces FinBERT, currency check, memory fix, a review of the whole code with 20 fixes, full Economic Times articles, and this extended guide |
+| 26 December 2026 | Fine-tuned RoBERTa replaces FinBERT, currency check, memory fix, a review of the whole code with 20 fixes, full Economic Times articles, clearer quotes, and this extended guide |
 
 ---
 
@@ -3592,6 +3623,8 @@ an interviewer would use, and where to find it.
 | Averages the sentences, headline counted twice | **Weighted averaging of probabilities**, similar to **soft voting** | `aggregate` |
 | Positive minus negative | A **net sentiment** (polarity) score from -1 to +1 | `aggregate` |
 | Skips "inflation rose" as good news | **Rule-based post-processing** | `quotable` |
+| Skips "Its production fell" and "the company said" | A rule-based way around **coreference** (a word that refers to something named elsewhere) | `_leans_on_context` |
+| Prefers a sentence that shares a word with the headline | **Lexical overlap** as a **relevance** signal, with a **stop-word list** | `_clearest`, `_about_headline` |
 
 ### 19.5 Turning scores into a briefing
 

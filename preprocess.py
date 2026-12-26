@@ -76,7 +76,8 @@ _FIN_RE = _compile(STRONG_FINANCIAL_KEYWORDS)
 _HARD_RE = _compile(HARD_BLOCKERS)
 _SOFT_RE = _compile(SOFT_BLOCKERS)
 _BOILERPLATE_RE = _compile(BOILERPLATE_PHRASES)
-_SENT_SPLIT = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"'])")
+# Also splits at curly quotes: 'fell 35%. \u201cPrices have...' and '...bottomed out.\u201d Shares rose'.
+_SENT_SPLIT = re.compile(r"(?:(?<=[.!?])|(?<=\.[\"\u201d]))\s+(?=[A-Z0-9\"'\u201c\u2018])")
 
 
 def clean_text(text: str) -> str:
