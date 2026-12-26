@@ -101,13 +101,21 @@ def show_briefing(report: dict):
         st.warning("Live news could not be reached, so these are built-in sample articles."
                    if st.session_state.get("asked_for_live") else
                    "These are built-in sample articles, not live news.")
+    busy = report.get("search_busy")
     if not arts:
-        if report["filter_stats"]["fetched"]:
+        if busy:
+            st.error("The company news search is busy or not answering right now, so there may well be news about "
+                     f"\"{md_safe(report['topic'])}\" that isn't shown. Try again in a few minutes, or leave the box "
+                     "empty for the whole market.")
+        elif report["filter_stats"]["fetched"]:
             st.error("No market news passed the filters. Try a broader topic, or look through more articles.")
         else:
             st.error(f"No recent stories found for \"{md_safe(report['topic'])}\". There may be none this week. Try the "
                      "company's common name (Nvidia, not NVDA), or leave the box empty for the whole market.")
         return
+    if busy:
+        st.warning("The wider news search was busy, so this briefing may be missing stories about "
+                   f"\"{md_safe(report['topic'])}\".")
 
     ins = report["insight"]
     with st.container(key="overview"):

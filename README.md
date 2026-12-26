@@ -124,6 +124,7 @@ Never commit `.env` or `.streamlit/secrets.toml`. Both are git-ignored. Colours 
 | `streamlit` is not recognised | Turn the virtual environment on (step 2), then try again |
 | The first briefing seems stuck | It is downloading 2 GB. Progress is shown in the terminal |
 | "No recent stories found" | Use the company's common name, try its sector, or leave the box empty |
+| "The company news search is busy" | The free search (GDELT) limits how often it can be used. Wait a few minutes, or leave the box empty |
 | The page shows sample articles by itself | No news source answered. Check your connection and try again |
 | It runs out of memory | Close other programs and keep `SUMMARIZER_BACKEND` on `ctranslate2` |
 

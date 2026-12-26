@@ -20,7 +20,9 @@ def generate_daily_summary(report: dict) -> str:
              f"Source: {report['data_source']} | Articles analysed: {len(report['articles'])}", ""]
 
     if not report["articles"]:
-        lines.append("No financial articles passed the filters, so no summary could be generated.")
+        lines.append("The news search was busy, so nothing could be found. Try again in a few minutes."
+                     if report.get("search_busy") else
+                     "No financial articles passed the filters, so no summary could be generated.")
         return "\n".join(lines)
 
     lines += ["## Market mood", "", format_insight(report["insight"]), "", "## Before you decide", ""]

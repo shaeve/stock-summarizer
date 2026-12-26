@@ -258,6 +258,10 @@ def fetch_rss_items(topic: str = "") -> list:
     return items
 
 
+class SearchBusy(Exception):
+    """The news search refused or didn't answer, which is not the same as finding nothing."""
+
+
 def fetch_gdelt_items(topic: str, limit: int) -> list:
     """Search GDELT for recent English stories about a company or sector."""
     params = {"query": f'"{topic}" (stock OR shares OR earnings OR revenue) sourcelang:english',
@@ -266,12 +270,16 @@ def fetch_gdelt_items(topic: str, limit: int) -> list:
     for wait in (8, 12, None):
         try:
             response = requests.get(GDELT_URL, params=params, headers=_HEADERS, timeout=25)
-            if response.status_code == 429:
-                if wait is None:
-                    print("GDELT is busy.")
-                    return []
-                time.sleep(wait)  # it allows one request every 5 seconds per address
-                continue
+        except requests.RequestException as e:
+            raise SearchBusy(type(e).__name__) from e
+        if response.status_code >= 500:
+            raise SearchBusy(f"server error {response.status_code}")
+        if response.status_code == 429:
+            if wait is None:
+                raise SearchBusy("too many requests")
+            time.sleep(wait)  # it allows one request every 5 seconds per address
+            continue
+        try:
             found = response.json().get("articles", [])
         except Exception as e:  # it answers in plain text when it rejects a query
             print(f"GDELT search failed: {type(e).__name__}")
@@ -287,13 +295,21 @@ def fetch_gdelt_items(topic: str, limit: int) -> list:
     return []
 
 
-def fetch_free_news(num_articles: int, topic: str | None = None) -> list:
-    """Live news without an API key: RSS feeds, plus GDELT for a topic."""
+def fetch_free_news(num_articles: int, topic: str | None = None, problems: list | None = None) -> list:
+    """Live news without an API key: RSS feeds, plus GDELT for a topic.
+
+    Adds "search busy" to `problems` if GDELT didn't answer, so the page can say so."""
     topic = _clean_topic(topic)
     articles = scrape_items(fetch_rss_items(topic)[:num_articles], "RSS feeds")
     if topic and len(articles) < num_articles:
         have = {a["url"] for a in articles}
-        extra = [i for i in fetch_gdelt_items(topic, num_articles) if i["url"] not in have]
+        try:
+            extra = [i for i in fetch_gdelt_items(topic, num_articles) if i["url"] not in have]
+        except SearchBusy as e:
+            print(f"GDELT search failed: {e}")
+            extra = []
+            if problems is not None:
+                problems.append("search busy")
         articles += scrape_items(extra[:num_articles - len(articles)], "GDELT")
     if topic:  # a search hit can be about something else entirely
         articles = [a for a in articles if _mentions(topic, f"{a['title']} {a['text'][:1500]}")]
@@ -301,7 +317,7 @@ def fetch_free_news(num_articles: int, topic: str | None = None) -> list:
 
 
 def get_news_articles(num_articles: int = config.DEFAULT_NUM_ARTICLES,
-                      topic: str | None = None, use_mock: bool = False) -> list:
+                      topic: str | None = None, use_mock: bool = False, problems: list | None = None) -> list:
     """Live news, or the built-in samples when asked for or when every source is down.
 
     A topic search with no results returns [] instead of samples: showing Tesla
@@ -310,7 +326,7 @@ def get_news_articles(num_articles: int = config.DEFAULT_NUM_ARTICLES,
         api_key = config.get_api_key()
         articles = fetch_real_news(api_key, num_articles, topic) if api_key else []
         if not articles:
-            articles = fetch_free_news(num_articles, topic)
+            articles = fetch_free_news(num_articles, topic, problems)
         if articles or _clean_topic(topic):
             return articles
         print("No live source answered.")

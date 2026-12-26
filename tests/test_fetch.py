@@ -1,6 +1,8 @@
 """News fetching with the network replaced by canned responses."""
 from datetime import datetime, timezone
 
+import pytest
+
 import fetch_news
 from fetch_news import _clean_topic, _mentions, build_query, fetch_rss_items, get_news_articles, parse_feed
 
@@ -56,7 +58,7 @@ def test_topic_cannot_break_the_query():
 
 def test_samples_only_when_there_is_no_topic(monkeypatch):
     monkeypatch.setattr(fetch_news.config, "get_api_key", lambda: None)
-    monkeypatch.setattr(fetch_news, "fetch_free_news", lambda n, t=None: [])
+    monkeypatch.setattr(fetch_news, "fetch_free_news", lambda *a: [])
     assert get_news_articles(10)[0]["mock"]
     assert get_news_articles(10, topic="Reliance") == []
 
@@ -64,7 +66,7 @@ def test_samples_only_when_there_is_no_topic(monkeypatch):
 def test_newsapi_failure_falls_back_to_free_sources(monkeypatch):
     monkeypatch.setattr(fetch_news.config, "get_api_key", lambda: "k")
     monkeypatch.setattr(fetch_news, "fetch_real_news", lambda *a: [])
-    monkeypatch.setattr(fetch_news, "fetch_free_news", lambda n, t=None: [{"title": "live"}])
+    monkeypatch.setattr(fetch_news, "fetch_free_news", lambda *a: [{"title": "live"}])
     assert get_news_articles(10) == [{"title": "live"}]
 
 
@@ -84,3 +86,24 @@ def test_gdelt_waits_and_retries_when_rate_limited(monkeypatch):
     items = fetch_news.fetch_gdelt_items("Oil", 10)
     assert waits == [8]
     assert items[0]["title"] == "Oil up 3%" and items[0]["published_at"] == "2026-12-24T16:45:00Z"
+
+
+@pytest.mark.parametrize("code, body, busy", [(429, None, True), (503, None, True), ("timeout", None, True), (200, {}, False)])
+def test_a_refused_search_is_not_the_same_as_no_news(monkeypatch, code, body, busy):
+    class R:
+        status_code = code
+
+        def json(self):
+            return body
+
+    def get(*a, **k):
+        if code == "timeout":
+            raise fetch_news.requests.Timeout()
+        return R()
+    monkeypatch.setattr(fetch_news.config, "get_api_key", lambda: None)
+    monkeypatch.setattr(fetch_news, "fetch_rss_items", lambda t=None: [])
+    monkeypatch.setattr(fetch_news.requests, "get", get)
+    monkeypatch.setattr(fetch_news.time, "sleep", lambda s: None)
+    problems = []
+    assert get_news_articles(10, topic="Tesla", problems=problems) == []
+    assert problems == (["search busy"] if busy else [])

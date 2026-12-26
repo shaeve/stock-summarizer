@@ -751,7 +751,7 @@ free host has.
 | `train_tone.py` | Cleans the training posts, fine-tunes RoBERTa, saves the trained layers to `model/` |
 | `benchmark_tone.py` | Measures tone accuracy on 2,388 posts labelled by people |
 | `benchmark.py` | Measures BART against human-written summaries and Lead-3 |
-| `tests/` | 75 automated tests, with the big models replaced by stand-ins |
+| `tests/` | 81 automated tests, with the big models replaced by stand-ins |
 
 ### 4.4 How the files depend on each other
 
@@ -844,7 +844,7 @@ A public app meets every kind of failure sooner or later. Each one has a planned
 |---|---|---|
 | One news feed | Skips it and uses the others | Nothing unusual |
 | A page can't be downloaded, or has a paywall | Uses the headline and short description | A warning under "Check these yourself" |
-| GDELT says "too many requests" | Waits 8 seconds, then 12, then gives up | Fewer stories |
+| GDELT says "too many requests", or doesn't answer | Waits 8 seconds, then 12, then gives up | A message that the search was busy and stories may be missing |
 | Every source, for a whole-market briefing | Uses the 10 sample articles | A clear message that these are samples |
 | Every source, for a company search | Shows nothing | A message. Tesla news for a Reliance search would mislead |
 | BART crashes or writes nothing | Uses the article's first two sentences | A note |
@@ -952,7 +952,8 @@ stories that mention the topic. `_mentions` matches whole words, and a topic typ
 capital must appear with one, so "Reliance" doesn't match "reliance on imports".
 
 **`fetch_gdelt_items`** allows for GDELT's limit of one request every 5 seconds: when it
-answers "429 Too Many Requests", the code waits 8 seconds, then 12, then gives up.
+answers "429 Too Many Requests", the code waits 8 seconds, then 12, then gives up. If GDELT refuses, doesn't answer or has a
+server error, it raises `SearchBusy`, so the page can tell "the search didn't work" from "there is no news".
 
 **`_clean_topic`** removes quotes and symbols from what a visitor types, so the text can't
 change the meaning of the search query.
@@ -1551,7 +1552,7 @@ later, but a host still counts it as used.
 
 ### `tests/`: automated tests (pytest)
 
-75 tests, a few seconds, no model downloads or internet needed:
+81 tests, a few seconds, no model downloads or internet needed:
 
 - `test_preprocess.py`: whole-word matching (the "whether"/"transport" cases), crypto
   still blocked, the 2-keyword rule, live false positives (bail story, book list)
@@ -2248,6 +2249,11 @@ project.
     now peaks at 1.5 GB, and new tests cover both parts. **Honest limit:** the live server's log wasn't available, so this is a proven way to
     cause the problem, not proof that it was the only one.
 
+19. **"No news" that wasn't true.** A Tesla search on the live site said there may be no news this week. In fact, GDELT was refusing
+    requests when I checked. **Cause:** a refused search and an empty search both came back as an empty list. **Fix:** a refusal is now a separate
+    result (`SearchBusy`), and the page says that the search is busy. It also warns when only some sources answered. **Lesson:** "I couldn't
+    check" and "I checked and found nothing" are different answers.
+
 A good way to tell any of these: **symptom → investigation → root cause → fix →
 how you prevented it coming back (a test)**.
 
@@ -2424,7 +2430,7 @@ streamlit run app.py          # web app at http://localhost:8501
 python main.py --mock         # CLI with sample data
 python main.py --topic Nvidia # CLI, one company
 pip install -r requirements-dev.txt
-pytest                        # 75 tests
+pytest                        # 81 tests
 python benchmark.py           # reference-based ROUGE
 python benchmark_tone.py      # tone accuracy against human labels
 python train_tone.py          # fine-tune RoBERTa again (about 90 minutes)
@@ -2738,7 +2744,7 @@ documents the format. Earlier the key was in the code; I removed it and the key
 should be rotated.
 
 **Q: How did you test it?**
-75 pytest tests covering filtering edge cases (including regression tests for real
+81 pytest tests covering filtering edge cases (including regression tests for real
 bugs), news fetching, aggregation, evaluation, the web page and an end-to-end pipeline run
 with the models stubbed via monkeypatch. Plus full runs on real models with sample and live data.
 
@@ -3085,7 +3091,7 @@ neutral `#8E9490`. The green and red pass a colour-blindness check.
 > - Prevented train/test leakage with duplicate removal and a grouped split, and confirmed the gain with a paired bootstrap (95% interval: 15.2 to 18.9 points).
 > - Benchmarked BART against a Lead-3 baseline on 63 finance-related CNN/DailyMail articles: ROUGE-1/2/L of 0.442/0.237/0.330 vs 0.405/0.201/0.269.
 > - Cut BART's memory from 2.3 GB to 0.7 GB with post-training INT8 quantisation and no measurable ROUGE loss, fitting both models on a free 2.7 GB host.
-> - Added hallucination checks for figures and currencies, backed by 75 automated tests; the currency check caught all 42 injected errors with no false alarms on 177 summaries.
+> - Added hallucination checks for figures and currencies, backed by 80+ automated tests; the currency check caught all 42 injected errors with no false alarms on 177 summaries.
 
 **Short version (three lines):**
 
@@ -3284,7 +3290,7 @@ bug in how it handled updates, explained in the last part of this section.
 
 #### Bullet 6: the checks and tests
 
-> Added hallucination checks for figures and currencies, backed by 75 automated tests; the currency check caught all 42 injected errors with no false alarms on 177 summaries.
+> Added hallucination checks for figures and currencies, backed by 80+ automated tests; the currency check caught all 42 injected errors with no false alarms on 177 summaries.
 
 **Say it:** "A summary that invents a number is dangerous in finance. So every figure is compared with the article. Once, the live app changed dollars to pounds and my first check missed it, so I added a second one and tested it by
 swapping currencies on purpose."
@@ -3308,7 +3314,7 @@ A real number attached to the wrong thing, a wrong name, or "rose" instead of "f
 **Q: Does catching 42 of 42 mean it's perfect?**
 No. Those were simple swaps that I made. It shows the check works on the kind of mistake it was built for.
 
-**Q: What do the 75 tests cover?**
+**Q: What do the 81 tests cover?**
 Cleaning, filtering, fetching, tone rules, the checks, training helpers, the page itself, and the whole pipeline. The AI models are replaced by simple stand-ins, so the tests take seconds and always give the same result.
 
 #### Questions about the whole project
@@ -3361,7 +3367,7 @@ flowchart TD
 | **4. Deploy** | A project nobody can open is easy to ignore | 8-bit BART, RSS and GDELT, a Linux rehearsal, Streamlit Cloud | Live and free |
 | **5. Redesign** | It looked like every other demo and didn't say how it helps | The StockN page, tone chart, **Before you decide**, a visitor guide | A briefing with a purpose |
 | **6. Fine-tune** | 72.5% was too low | Leakage check, FinBERT training, then RoBERTa | 86.3%, then 89.6% |
-| **7. Live checks** | Real use shows what tests don't | A reload fix, freed memory, a currency check | 75 tests, and an app that survives updates |
+| **7. Live checks** | Real use shows what tests don't | A reload fix, freed memory, a currency check | 81 tests, and an app that survives updates |
 
 **Why this order?** Each stage needed the one before it. Without tests, the rebuild could have broken things unnoticed. Without the
 benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone test, nobody would have seen the 72.5%.
@@ -3377,7 +3383,7 @@ benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone
 | Mood | Counted labels | Average of confidence-weighted scores, with a "mixed" rule |
 | Summary checks | ROUGE against the article | Also figures, currencies, and a human-written benchmark |
 | Where it runs | One laptop | Online for anyone, or on a laptop |
-| Tests | None | 75 |
+| Tests | None | 81 |
 
 ### 18.3 What changed since the earlier guide
 
@@ -3403,7 +3409,7 @@ benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone
 - Resume lines and a demo script (section 17).
 - **A tone model trained for this project**: 72.5% to 86.3% (FinBERT) to 89.6% (RoBERTa), with the full story in section 7.6.
 - A check for wrong currencies in summaries (sections 7.3 and 9).
-- 75 automated tests.
+- 81 automated tests.
 - **This edition:** architecture diagrams and a table of every component (section 4), strengths, weaknesses and alternatives
   of each model (section 3.13), the other options behind each big decision (section 8), the challenges (section 9.1), risks
   (section 11.4), the project's story (this section), the exact fine-tuning method (section 3.14) every method with its proper

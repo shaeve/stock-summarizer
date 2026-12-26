@@ -32,9 +32,10 @@ def run_pipeline(num_articles: int = config.DEFAULT_NUM_ARTICLES, topic: str | N
     timings = {}
     t0 = time.perf_counter()
 
+    problems = []
     if articles is None:
         step("Fetching news" + (" (company searches can take a minute)" if topic else ""), 0.02)
-        articles = get_news_articles(num_articles, topic=topic, use_mock=use_mock)
+        articles = get_news_articles(num_articles, topic=topic, use_mock=use_mock, problems=problems)
     timings["fetch_s"] = time.perf_counter() - t0
 
     step("Filtering articles", 0.15)
@@ -46,6 +47,7 @@ def run_pipeline(num_articles: int = config.DEFAULT_NUM_ARTICLES, topic: str | N
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "topic": topic or "",
         "data_source": " + ".join(dict.fromkeys(a.get("via", "NewsAPI") for a in articles)) or "none",
+        "search_busy": "search busy" in problems,  # so "nothing found" may be wrong
         "models": {"summarizer": config.SUMMARIZER_MODEL, "sentiment": config.SENTIMENT_MODEL},
         "filter_stats": stats,
         "articles": [],

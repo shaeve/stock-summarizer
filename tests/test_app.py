@@ -31,7 +31,7 @@ def app(monkeypatch, tmp_path):
     monkeypatch.setattr(pipeline, "analyze_all_sentiments",
                         lambda arts: [{"label": "POSITIVE", "score": 0.5, "confidence": 0.7, "probs": {}} for _ in arts])
     monkeypatch.setattr(fetch_news.config, "get_api_key", lambda: None)
-    monkeypatch.setattr(fetch_news, "fetch_free_news", lambda n, t=None: [])
+    monkeypatch.setattr(fetch_news, "fetch_free_news", lambda *a: [])
     return AppTest.from_file(APP, default_timeout=30).run()
 
 
@@ -101,6 +101,21 @@ def test_unknown_company_shows_no_samples(app):
     app.text_input[0].set_value("Reliance")
     page = _generate(app)
     assert "No recent stories" in page.error[0].value and "sn-mood\"" not in _html(page)
+
+
+def test_busy_search_does_not_claim_there_is_no_news(app, monkeypatch):
+    monkeypatch.setattr(fetch_news, "fetch_free_news", lambda n, t, problems: problems.append("search busy") or [])
+    app.text_input[0].set_value("Tesla")
+    page = _generate(app)
+    assert "busy" in page.error[0].value and "No recent stories" not in page.error[0].value
+
+
+def test_busy_search_is_mentioned_when_only_some_stories_were_found(app, monkeypatch):
+    some = [dict(a, mock=False, via="RSS feeds") for a in fetch_news.MOCK_ARTICLES[:4]]
+    monkeypatch.setattr(fetch_news, "fetch_free_news", lambda n, t, problems: problems.append("search busy") or some)
+    app.text_input[0].set_value("Nvidia")
+    page = _generate(app)
+    assert "sn-mood" in _html(page) and "may be missing" in page.warning[0].value
 
 
 def test_crash_shows_a_message_not_a_traceback(app, monkeypatch):
