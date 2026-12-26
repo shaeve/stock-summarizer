@@ -13,6 +13,7 @@ all the way to the report:
     {"title", "source", "url", "published_at", "text", "scraped", "mock", "via"}
 """
 import html
+import json
 import re
 import time
 import xml.etree.ElementTree as ET
@@ -130,6 +131,28 @@ def _download(url: str) -> requests.Response:
         return response
 
 
+def _enough(text: str) -> bool:
+    """Is this an article, or only a line such as "subscribe to our newsletter"?"""
+    return len(strip_boilerplate(text).split()) >= 60
+
+
+def _body_from_data(page_data: list) -> str:
+    """The article text from a page's JSON-LD, the description of itself that a site publishes for
+    programs. Articles marked as not free to read are skipped."""
+    for raw in page_data:
+        try:
+            data = json.loads(raw, strict=False)
+        except ValueError:
+            continue
+        for item in data if isinstance(data, list) else [data]:
+            for part in [item, *item.get("@graph", [])] if isinstance(item, dict) else []:
+                if (isinstance(part, dict) and isinstance(part.get("articleBody"), str)
+                        and str(part.get("isAccessibleForFree")).lower() != "false"):
+                    # Paragraphs are often joined without a space: "riskier assets.MSCI Inc. gained".
+                    return re.sub(r"(?<=[a-z0-9%)][.!?])(?=[A-Z])", " ", _plain(part["articleBody"]))
+    return ""
+
+
 def fetch_full_article(url: str) -> str:
     """Scrape the article body, dropping navigation and boilerplate. Returns '' on failure."""
     if not url:
@@ -141,12 +164,15 @@ def fetch_full_article(url: str) -> str:
         if "charset" not in response.headers.get("content-type", "").lower():
             response.encoding = response.apparent_encoding  # avoid mojibake like "worldâ€™s"
         soup = BeautifulSoup(response.text, "html.parser")
+        page_data = [s.string or "" for s in soup.find_all("script", type="application/ld+json")]
         for tag in soup(["script", "style", "nav", "footer", "header", "aside", "form"]):
             tag.decompose()
         body = soup.find("article") or soup.find("main") or soup
         good = [p.get_text(" ", strip=True) for p in body.find_all("p")]
         text = " ".join(p for p in good if len(p) > 60)
-        return text[: config.MAX_ARTICLE_CHARS] if len(text) > 150 else ""
+        if not _enough(text):  # some sites, such as The Economic Times, don't use paragraphs
+            text = _body_from_data(page_data)
+        return text[: config.MAX_ARTICLE_CHARS] if _enough(text) else ""
     except Exception as e:
         print(f"  Scraping failed for {url[:60]}: {e}")
         return ""
@@ -199,10 +225,7 @@ def scrape_items(items: list, via: str) -> list:
         title = item["title"]
         if title == "[Removed]":
             continue
-        # Some pages hold only "subscribe" text; then the feed's own summary is better.
-        blurb = f"{title}. {item['blurb']}".strip()
-        body = body if len(strip_boilerplate(body).split()) >= 60 else ""
-        text = body or blurb
+        text = body or f"{title}. {item['blurb']}".strip()
         if len(text) > 100:
             articles.append({
                 "title": title,
@@ -348,8 +371,8 @@ def fetch_free_news(num_articles: int, topic: str | None = None, problems: list 
         articles += scrape_items(extra, "GDELT")
         if found and not articles:
             problems.append("pages unreadable")
-    if topic:  # a search hit can be about something else entirely
-        articles = [a for a in articles if _mentions(topic, f"{a['title']} {a['text'][:1500]}")]
+    if topic:  # a search hit can be about something else entirely; the feeds' stories were checked already
+        articles = [a for a in articles if a["via"] == "RSS feeds" or _mentions(topic, f"{a['title']} {a['text'][:1500]}")]
     return articles
 
 

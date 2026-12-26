@@ -292,6 +292,7 @@ To test another model, set `SENTIMENT_MODEL` first, for example to `ProsusAI/fin
 | An update could leave the live app on old code, or hold two sets of models in memory | It reloads its own code, waits for a briefing in progress, and lets go of the old models first |
 | Quotes were cut off or made no sense alone | Only complete sentences that stand on their own are quoted |
 | A company search could say "no news" when the search itself had failed | Separate messages for no news, a busy search and pages that can't be opened |
+| Most Economic Times stories were read only as short descriptions | The article text is also taken from the page's JSON-LD: 18 of 20 stories in full, up from 8 |
 | One slow web page could hold up everybody's briefing | Each page gets at most 15 seconds and 3 MB |
 | A summary could turn "$2.5 million" into "$2.5 billion" | The figure check compares the size word too |
 | A summary gave a price in pounds instead of dollars | A currency check: no false alarms on 177 summaries, and it caught all 42 signs swapped on purpose |

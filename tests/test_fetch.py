@@ -1,4 +1,5 @@
 """News fetching with the network replaced by canned responses."""
+import json
 import threading
 import time
 from datetime import datetime, timezone
@@ -41,7 +42,7 @@ def test_feeds_are_interleaved_deduplicated_and_topic_filtered(monkeypatch):
 
 
 def test_subscribe_page_falls_back_to_feed_summary(monkeypatch):
-    monkeypatch.setattr(fetch_news, "fetch_full_article", lambda url: "Subscribe now to read more. " * 30)
+    _page(monkeypatch, "<p>" + "Subscribe now to read more. " * 30 + "</p>")
     item = _item("Sensex rises", "https://x.com/a") | {"blurb": "The Sensex rose 600 points as banks gained. " * 3}
     a = fetch_news.scrape_items([item], "RSS feeds")[0]
     assert a["text"].startswith("Sensex rises. The Sensex rose") and not a["scraped"]
@@ -154,7 +155,7 @@ def site():
                     for _ in range(100):
                         self.wfile.write(b"x" * 100_000)
                 else:
-                    self.wfile.write(("<p>" + "Shares of Acme rose \u20b95 after strong results today. " * 5 + "</p>").encode())
+                    self.wfile.write(("<p>" + "Shares of Acme rose \u20b95 after strong results today. " * 9 + "</p>").encode())
             except OSError:
                 pass  # the reader hung up, as it should
 
@@ -180,3 +181,50 @@ def test_the_api_key_is_never_printed(monkeypatch, capsys):
         raise fetch_news.requests.ConnectionError(f"Max retries exceeded with url: {address}")
     monkeypatch.setattr(fetch_news.requests, "get", refuse)
     assert fetch_news.fetch_real_news("SECRET123", 10, "Tesla") == [] and "SECRET123" not in capsys.readouterr().out
+
+
+LONG = "Shares of Acme rose 5% on Friday after the company reported strong quarterly results. " * 6
+
+
+@pytest.mark.parametrize("data, found", [
+    ({"@type": "NewsArticle", "articleBody": f"<p>{LONG}</p>"}, True),
+    ({"@graph": [{"@type": "WebPage"}, {"articleBody": LONG, "isAccessibleForFree": "True"}]}, True),
+    ([{"articleBody": LONG, "isAccessibleForFree": False}], False),   # a paid article stays unread
+    ([{"articleBody": LONG, "isAccessibleForFree": "False"}], False),
+    ({"@type": "NewsArticle", "articleBody": "Too short."}, False),
+])
+def test_article_text_kept_outside_the_paragraphs_is_found(monkeypatch, data, found):
+    # The Economic Times has only a note about its app in <p>, and the article in its page data.
+    page = (f'<script type="application/ld+json">not json</script><script type="application/ld+json">{json.dumps(data)}</script>'
+            "<article><p>Subscribe now to our newsletter and get the latest market news in your inbox.</p></article>")
+    _page(monkeypatch, page)
+    assert fetch_news.fetch_full_article("https://x.com/a") == (LONG.strip() if found else "")
+
+
+def test_normal_paragraphs_come_first(monkeypatch):
+    data = json.dumps({"articleBody": LONG.replace("Acme", "Other")})
+    _page(monkeypatch, f'<script type="application/ld+json">{data}</script><article><p>{LONG}</p></article>')
+    assert fetch_news.fetch_full_article("https://x.com/a") == LONG.strip()
+
+
+def _page(monkeypatch, text):
+    response = fetch_news.requests.Response()
+    response.status_code, response._content = 200, text.encode()
+    response.headers["content-type"], response.encoding = "text/html; charset=utf-8", "utf-8"
+    monkeypatch.setattr(fetch_news, "_download", lambda url: response)
+
+
+def test_paragraphs_glued_together_are_separated(monkeypatch):
+    glued = "It lifted demand for riskier assets.MSCI Inc. gained 1.5%.U.S. shares rose to $3.50. " * 6
+    _page(monkeypatch, f'<script type="application/ld+json">{json.dumps({"articleBody": glued})}</script>')
+    text = fetch_news.fetch_full_article("https://x.com/a")
+    assert text.startswith("It lifted demand for riskier assets. MSCI Inc. gained 1.5%. U.S. shares rose to $3.50. It")
+
+
+def test_a_story_the_feed_matched_is_kept_after_reading_it(monkeypatch):
+    # The feed's description names the topic; the article itself only gets to it later.
+    item = {**_item("Asian stocks gain", "https://x.com/a"), "blurb": "Easing inflation supported sentiment."}
+    monkeypatch.setattr(fetch_news, "fetch_rss_items", lambda t=None: [item])
+    monkeypatch.setattr(fetch_news, "fetch_gdelt_items", lambda t, n: [_item("Cricket final", "https://x.com/b")])
+    monkeypatch.setattr(fetch_news, "fetch_full_article", lambda url: "Shares rose in Tokyo. " * 100)
+    assert [a["title"] for a in fetch_news.fetch_free_news(10, "inflation")] == ["Asian stocks gain"]
