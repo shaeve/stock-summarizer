@@ -9,6 +9,7 @@ import pytest
 
 import fetch_news
 from fetch_news import clean_topic, _mentions, build_query, fetch_rss_items, get_news_articles, parse_feed
+from preprocess import split_sentences, strip_boilerplate
 
 NOW = datetime(2026, 12, 25, 12, tzinfo=timezone.utc)
 FEED = b"""<rss><channel>
@@ -228,3 +229,13 @@ def test_a_story_the_feed_matched_is_kept_after_reading_it(monkeypatch):
     monkeypatch.setattr(fetch_news, "fetch_gdelt_items", lambda t, n: [_item("Cricket final", "https://x.com/b")])
     monkeypatch.setattr(fetch_news, "fetch_full_article", lambda url: "Shares rose in Tokyo. " * 100)
     assert [a["title"] for a in fetch_news.fetch_free_news(10, "inflation")] == ["Asian stocks gain"]
+
+
+def test_headings_and_links_glued_to_a_paragraph_are_separated(monkeypatch):
+    # From a real briefing, where all of this was quoted as one sentence.
+    glued = ("Also Read | Korean shares rise as truce lifts sentimentUeda's comments have limited impactBank of Japan "
+             "Governor Kazuo Ueda spoke on Thursday. Also read:Do not chase gains. Sales of the iPhone and eBay shares rose. ") * 5
+    _page(monkeypatch, f'<script type="application/ld+json">{json.dumps({"articleBody": glued})}</script>')
+    sentences = split_sentences(strip_boilerplate(fetch_news.fetch_full_article("https://x.com/a")))
+    assert sentences[:3] == ["Ueda's comments have limited impact.", "Bank of Japan Governor Kazuo Ueda spoke on Thursday.",
+                             "Sales of the iPhone and eBay shares rose."]

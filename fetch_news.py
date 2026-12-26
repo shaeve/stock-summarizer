@@ -148,8 +148,10 @@ def _body_from_data(page_data: list) -> str:
             for part in [item, *item.get("@graph", [])] if isinstance(item, dict) else []:
                 if (isinstance(part, dict) and isinstance(part.get("articleBody"), str)
                         and str(part.get("isAccessibleForFree")).lower() != "false"):
-                    # Paragraphs are often joined without a space: "riskier assets.MSCI Inc. gained".
-                    return re.sub(r"(?<=[a-z0-9%)][.!?])(?=[A-Z])", " ", _plain(part["articleBody"]))
+                    # Paragraphs and headings are often joined without a space: "riskier assets.MSCI Inc. gained",
+                    # "limited impactBank of Japan". (iPhone and eBay have only one small letter in front.)
+                    text = re.sub(r"(?<=[a-z0-9%)][.!?:])(?=[A-Z])", " ", _plain(part["articleBody"]))
+                    return re.sub(r"\b([a-z]{2,})(?=[A-Z][a-z])", r"\1. ", text)
     return ""
 
 

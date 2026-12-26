@@ -751,7 +751,7 @@ free host has.
 | `train_tone.py` | Cleans the training posts, fine-tunes RoBERTa, saves the trained layers to `model/` |
 | `benchmark_tone.py` | Measures tone accuracy on 2,194 posts labelled by people |
 | `benchmark.py` | Measures BART against human-written summaries and Lead-3 |
-| `tests/` | 109 automated tests, with the big models replaced by stand-ins |
+| `tests/` | 110 automated tests, with the big models replaced by stand-ins |
 
 ### 4.4 How the files depend on each other
 
@@ -1008,7 +1008,8 @@ adds `[+1234 chars]`. That's not enough to summarise.
    usually captions, bylines, "Share this").
 7. If that gives fewer than 60 useful words (`_enough`), look in the page's **JSON-LD** (`_body_from_data`). That is a description
    of the page that sites publish for programs, and its `articleBody` field often holds the whole article. The Economic Times
-   needs this. An article marked as not free to read is skipped.
+   needs this. An article marked as not free to read is skipped. Paragraphs, headings and links are often joined without a space there
+   ("limited impactBank of Japan"), so they are separated first.
 8. Return the text capped at 4000 characters, or `""` if there still isn't enough (the site probably blocked the download or has a
    paywall).
 9. Any exception → `""` (never crash the whole run because one site failed).
@@ -1569,7 +1570,7 @@ later, but a host still counts it as used.
 
 ### `tests/`: automated tests (pytest)
 
-109 tests, under a minute, no model downloads or internet needed:
+110 tests, under a minute, no model downloads or internet needed:
 
 - `test_preprocess.py`: whole-word matching (the "whether"/"transport" cases), crypto
   still blocked, the 2-keyword rule, live false positives (bail story, book list)
@@ -2306,7 +2307,9 @@ project.
     descriptions". **Investigation:** the old and new code gave the same text, so the update wasn't to blame. All of the affected stories that
     I downloaded again came from The Economic Times. **Cause:** the app read `<p>` paragraphs, and that site keeps its article text elsewhere.
     **Fix:** if the paragraphs give too little, use the article text in the page's JSON-LD. **Checked:** on 20 of its live stories, full texts went from 8 to
-    18, and no text from the other four sites changed. **Lesson:** a warning meant for readers can also show the developer what to fix.
+    18, and no text from the other four sites changed. The next live briefing then showed a quote made of a link, a heading and a
+    paragraph stuck together, so these are now separated. A few remain (about 1 sentence in 80), because "RatesOvernight" looks just like "SoftBank". **Lesson:** a
+    warning meant for readers can also show the developer what to fix, and a fix needs a look at its real output.
 
 **What the code review was for.** Stories 20 to 23 came from one review of the whole code base, along with 16 smaller points. Among them: a
 briefing with no title that stayed on the page after a failed search, an API key that could appear in an error message, and "$2.5
@@ -2490,7 +2493,7 @@ streamlit run app.py          # web app at http://localhost:8501
 python main.py --mock         # CLI with sample data
 python main.py --topic Nvidia # CLI, one company
 pip install -r requirements-dev.txt
-pytest                        # 109 tests
+pytest                        # 110 tests
 python benchmark.py           # reference-based ROUGE
 python benchmark_tone.py      # tone accuracy against human labels
 python train_tone.py          # fine-tune RoBERTa again (about 90 minutes)
@@ -2805,7 +2808,7 @@ documents the format. Earlier the key was in the code; I removed it and the key
 should be rotated.
 
 **Q: How did you test it?**
-109 pytest tests covering filtering edge cases (including regression tests for real
+110 pytest tests covering filtering edge cases (including regression tests for real
 bugs), news fetching, aggregation, evaluation, the web page and an end-to-end pipeline run
 with the models stubbed via monkeypatch. Plus full runs on real models with sample and live data.
 
@@ -3383,7 +3386,7 @@ A real number attached to the wrong thing, a wrong name, or "rose" instead of "f
 **Q: Does catching 42 of 42 mean it's perfect?**
 No. Those were simple swaps that I made. It shows the check works on the kind of mistake it was built for.
 
-**Q: What do the 109 tests cover?**
+**Q: What do the 110 tests cover?**
 Cleaning, filtering, fetching, tone rules, the checks, training helpers, the page itself, and the whole pipeline. The AI models are replaced by simple stand-ins, so the tests are quick and always give the same result.
 
 #### Questions about the whole project
@@ -3436,7 +3439,7 @@ flowchart TD
 | **4. Deploy** | A project nobody can open is easy to ignore | 8-bit BART, RSS and GDELT, a Linux rehearsal, Streamlit Cloud | Live and free |
 | **5. Redesign** | It looked like every other demo and didn't say how it helps | The StockN page, tone chart, **Before you decide**, a visitor guide | A briefing with a purpose |
 | **6. Fine-tune** | 72.0% was too low | Leakage check, FinBERT training, then RoBERTa | 86.4%, then 89.3% |
-| **7. Live checks** | Real use shows what tests don't | A reload fix, freed memory, a currency check | 109 tests, and an app that survives updates |
+| **7. Live checks** | Real use shows what tests don't | A reload fix, freed memory, a currency check | 110 tests, and an app that survives updates |
 
 **Why this order?** Each stage needed the one before it. Without tests, the rebuild could have broken things unnoticed. Without the
 benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone test, nobody would have seen the 72.0%.
@@ -3452,7 +3455,7 @@ benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone
 | Mood | Counted labels | Average of confidence-weighted scores, with a "mixed" rule |
 | Summary checks | ROUGE against the article | Also figures, currencies, and a human-written benchmark |
 | Where it runs | One laptop | Online for anyone, or on a laptop |
-| Tests | None | 109 |
+| Tests | None | 110 |
 
 ### 18.3 What changed since the earlier guide
 
@@ -3479,7 +3482,7 @@ benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone
 - **A tone model trained for this project**: 72.0% to 86.4% (FinBERT) to 89.3% (RoBERTa), with the full story in section 7.6.
 - A check for wrong currencies in summaries (sections 7.3 and 9).
 - A code review with 20 findings, all fixed, including a corrected accuracy (section 9.2, stories 20 to 23).
-- 109 automated tests.
+- 110 automated tests.
 - **This edition:** architecture diagrams and a table of every component (section 4), strengths, weaknesses and alternatives
   of each model (section 3.13), the other options behind each big decision (section 8), the challenges (section 9.1), risks
   (section 11.4), the project's story (this section), the exact fine-tuning method (section 3.14) every method with its proper

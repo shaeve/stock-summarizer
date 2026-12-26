@@ -20,7 +20,7 @@ BOILERPLATE_PHRASES = [
     "track latest market news", "expert advice on etmarkets", "cookie",
     "subscribe now", "sign in to read", "terms of service", "privacy policy",
     "newsletter", "all rights reserved", "click here", "below advertisement", "skip advertisement",
-    "advertisement scroll", "scroll to continue",
+    "advertisement scroll", "scroll to continue", "also read |", "also read:",
 ]
 
 # Articles containing these are notices or opinion pieces, not news: reject.
