@@ -20,20 +20,10 @@ import argparse
 import json
 import os
 import random
-import re
 import time
 
 import config
-from benchmark_tone import DATASET, LABELS, load_samples, report
-
-
-def normalise(text: str) -> str:
-    """Lower case, no links or punctuation, so that copies of a post compare equal."""
-    return re.sub(r"[^a-z0-9$%.]+", " ", re.sub(r"https?://\S+", "", text.lower())).strip()
-
-
-def start_of(text: str, words: int = 6) -> str:
-    return " ".join(normalise(text).split()[:words])
+from benchmark_tone import FILE, LABELS, TRAINING_FILE, load_posts, normalise, report, start_of
 
 
 def clean_split(texts: list, labels: list, test_texts: list, held_back: float = 0.1, seed: int = 0):
@@ -99,7 +89,6 @@ class TopLayers:
 
 def main():
     import torch
-    from datasets import load_dataset
     from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
     p = argparse.ArgumentParser()
@@ -113,8 +102,7 @@ def main():
     torch.manual_seed(0)
     rng = random.Random(0)
 
-    ds = load_dataset(DATASET, data_files={"train": "sent_train.csv"}, split="train")
-    train, dev = clean_split(list(ds["text"]), [LABELS[i] for i in ds["label"]], load_samples()[0])
+    train, dev = clean_split(*load_posts(TRAINING_FILE), load_posts(FILE)[0])
     if a.limit:
         train, dev = train[:a.limit], dev[:a.limit // 5]
     print(f"{len(train)} posts to train on, {len(dev)} held back", flush=True)

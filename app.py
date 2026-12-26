@@ -3,14 +3,17 @@
 
 This file is the page itself. Styles, HTML pieces and charts are in ui.py.
 """
+import importlib
 import json
 import sys
+from datetime import datetime, timezone
 
 import pandas as pd
 import streamlit as st
 
-sys.modules.pop("refresh", None)  # so that an update to refresh.py itself counts too
 import refresh
+
+importlib.reload(refresh)  # so that an update to refresh.py itself counts too
 
 notice = st.empty() if refresh.must_wait() else None
 if notice:
@@ -68,11 +71,15 @@ def build_report(num: int, topic: str, use_mock: bool, max_stories: int) -> dict
             report = run_pipeline(num, topic=topic or None, use_mock=use_mock, max_stories=max_stories,
                                   progress=lambda stage, f: bar.progress(min(f, 1.0), text=stage))
             live = report["articles"] and report["data_source"] != "Sample data"
-            if live or use_mock:  # don't keep a failed fetch for 15 minutes
+            complete = live and not report["search_busy"]
+            if complete or use_mock:  # don't keep a failed or half-finished search for 15 minutes
                 store.put(key, report)
             refresh.give_back_memory()
             if report["articles"]:
-                save_report(report, generate_daily_summary(report))
+                try:
+                    save_report(report, generate_daily_summary(report))
+                except OSError as e:  # a full disk is no reason to hide the briefing
+                    print(f"Report not saved: {type(e).__name__}: {e}")
     bar.empty()
     return report
 
@@ -107,6 +114,9 @@ def show_briefing(report: dict):
             st.error("The company news search is busy or not answering right now, so there may well be news about "
                      f"\"{md_safe(report['topic'])}\" that isn't shown. Try again in a few minutes, or leave the box "
                      "empty for the whole market.")
+        elif report.get("pages_unreadable"):
+            st.error(f"There are recent stories about \"{md_safe(report['topic'])}\", but the news sites didn't let "
+                     "StockN open them. Try again later, or leave the box empty for the whole market.")
         elif report["filter_stats"]["fetched"]:
             st.error("No market news passed the filters. Try a broader topic, or look through more articles.")
         else:
@@ -118,6 +128,8 @@ def show_briefing(report: dict):
                    f"\"{md_safe(report['topic'])}\".")
 
     ins = report["insight"]
+    made = datetime.fromisoformat(report["generated_at"]).astimezone(timezone.utc)
+    st.html(ui.heading(f"Briefing: {report['topic'] or 'whole market'}", f"Made on {made:%d %B %Y at %H:%M} UTC"))
     with st.container(key="overview"):
         left, middle, right = st.columns([25, 31, 44], gap="medium")
         left.html(ui.market(ins))
@@ -269,6 +281,7 @@ if go:
         st.session_state.update(report=report, md=generate_daily_summary(report), asked_for_live=not use_mock)
     except Exception as e:
         print(f"Report failed: {type(e).__name__}: {e}")  # full reason goes to the server log
+        st.session_state.pop("report", None)  # else the last company's briefing would stay below this message
         st.error("The report could not be built. Please try again in a minute.")
 
 report = st.session_state.get("report")

@@ -98,7 +98,8 @@ def analyze_sentiment(text: str, title: str = "") -> dict:
 QUOTE_WORDS = (7, 45)
 # Case matters here: "It rose" needs context, "IT stocks rose" does not.
 _NEEDS_CONTEXT = re.compile(r"^(\d|(He|She|It|They|This|That|These|Those|But|And|So|However)\b)")
-_CUT_OFF = re.compile(r"\u2026|\.\.\.|\b(jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.\W*$", re.I)
+_CUT_OFF = re.compile(r"\u2026|\.\.\.|\b(jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec|"
+                      r"rs|mr|mrs|ms|dr|inc|corp|ltd|co|no|vs|u\.s)\.\W*$", re.I)
 # Funds and traders that gain when a share falls: their good news is bad news.
 _BETS_AGAINST = re.compile(r"\b(inverse|short[- ]sellers?|short(?=[^.]*\bETFs?\b))\b", re.I)
 

@@ -125,3 +125,51 @@ def test_crash_shows_a_message_not_a_traceback(app, monkeypatch):
     monkeypatch.setattr(pipeline, "filter_articles", boom)
     page = _generate(app)
     assert not page.exception and "secret" not in page.error[0].value
+
+
+def _live(monkeypatch, problem=None):
+    def fetch(n, t, problems):
+        if problem:
+            problems.append(problem)
+        return [dict(a, mock=False, via="RSS feeds") for a in fetch_news.MOCK_ARTICLES[:4]]
+    monkeypatch.setattr(fetch_news, "fetch_free_news", fetch)
+
+
+def test_a_failed_search_removes_the_last_company(app, monkeypatch):
+    _live(monkeypatch)
+    app.text_input[0].set_value("Nvidia")
+    page = _generate(app)
+    assert "Briefing: Nvidia" in _html(page) and "UTC" in _html(page)
+
+    monkeypatch.setattr(fetch_news, "fetch_free_news", lambda *a: 1 / 0)
+    page.text_input[0].set_value("Tesla")
+    page = _generate(page)
+    assert "could not be built" in page.error[0].value and "sn-mood\"" not in _html(page)
+
+
+def test_a_full_disk_does_not_hide_the_briefing(app, monkeypatch):
+    def full(*a):
+        raise OSError("No space left")
+    monkeypatch.setattr(save_output, "save_report", full)
+    page = _press(app, "Show a sample briefing")
+    assert not page.error and "sn-mood" in _html(page)
+
+
+def test_an_incomplete_briefing_is_not_reused(app, monkeypatch):
+    _live(monkeypatch, "search busy")
+    app.text_input[0].set_value("Nvidia")
+    assert "may be missing" in _generate(app).warning[0].value
+    _live(monkeypatch)
+    assert not _generate(app).warning
+
+
+def test_symbols_mean_the_whole_market(app, monkeypatch):
+    _live(monkeypatch)
+    app.text_input[0].set_value("???")
+    assert "Briefing: whole market" in _html(_generate(app))
+
+
+def test_unreadable_pages_have_their_own_message(app, monkeypatch):
+    monkeypatch.setattr(fetch_news, "fetch_free_news", lambda n, t, problems: problems.append("pages unreadable") or [])
+    app.text_input[0].set_value("Tesla")
+    assert "There are recent stories" in _generate(app).error[0].value

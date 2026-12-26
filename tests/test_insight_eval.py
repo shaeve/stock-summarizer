@@ -97,3 +97,23 @@ def test_rising_inflation_is_never_quoted_as_good_news():
     assert not quotable("It led the gains on a strong earnings outlook.", "", 1)
     assert quotable("Shares fell in a short trading week before the holiday, traders said.", "", -1)
     assert quotable("Consumer inflation cooled for a third month in a row, data showed.", "", 1)
+
+
+def test_a_figure_with_the_wrong_size_is_flagged():
+    from evaluation import unsupported_numbers
+    assert unsupported_numbers("It raised $2.5 million.", "It raised $2.5 billion.") == ["2.5 billion"]
+    assert number_faithfulness("It raised $2.5 million in 2026.", "It raised $2.5 billion in 2026.") == 0.5
+    for same in ("It raised $2.5mn.", "It raised $2.5M.", "It raised 2.5-million dollars.", "It raised $2.5."):
+        assert unsupported_numbers("It raised $2.5 million.", same) == []
+    assert unsupported_numbers("Between 2.5 and 3 billion.", "It is 2.5 billion.") == []
+
+
+def test_quotes_do_not_stop_at_an_abbreviation():
+    from sentiment import quotable
+    assert not quotable("Reliance Industries on Friday reported a record quarterly net profit of Rs.", "", 1)
+
+
+def test_a_curly_quote_ends_a_sentence():
+    from summarizer import trim_to_sentence
+    text = "Shares fell 3%. The CEO said \u201cdemand is strong.\u201d"
+    assert trim_to_sentence(text) == text

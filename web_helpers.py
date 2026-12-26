@@ -17,7 +17,10 @@ def md_safe(text: str) -> str:
 
 def safe_url(url: str) -> str:
     """The URL if it is an ordinary web link (safe inside Markdown), else ''."""
-    if urlsplit(url or "").scheme not in ("http", "https"):
+    try:
+        if urlsplit(url or "").scheme not in ("http", "https"):
+            return ""
+    except ValueError:  # a broken address, such as "https://[x"
         return ""
     return quote(url, safe=":/?#@!$&'*+,;=%-._~")
 

@@ -9,7 +9,7 @@ from datetime import datetime
 
 import config
 from evaluation import evaluate_all
-from fetch_news import get_news_articles
+from fetch_news import clean_topic, get_news_articles
 from insight import detect_sectors, generate_market_insight
 from preprocess import filter_articles
 from sentiment import analyze_all_sentiments
@@ -29,6 +29,7 @@ def run_pipeline(num_articles: int = config.DEFAULT_NUM_ARTICLES, topic: str | N
         if progress:
             progress(stage, frac)
 
+    topic = clean_topic(topic)  # once, so that the search, the title and the history agree
     timings = {}
     t0 = time.perf_counter()
 
@@ -45,9 +46,11 @@ def run_pipeline(num_articles: int = config.DEFAULT_NUM_ARTICLES, topic: str | N
     stats["kept"] = len(clean)
     report = {
         "generated_at": datetime.now().isoformat(timespec="seconds"),
-        "topic": topic or "",
+        "topic": topic,
         "data_source": " + ".join(dict.fromkeys(a.get("via", "NewsAPI") for a in articles)) or "none",
-        "search_busy": "search busy" in problems,  # so "nothing found" may be wrong
+        # Reasons why "nothing found" may be wrong. A whole-market report falls back to samples instead.
+        "search_busy": bool(topic) and "search busy" in problems,
+        "pages_unreadable": "pages unreadable" in problems,
         "models": {"summarizer": config.SUMMARIZER_MODEL, "sentiment": config.SENTIMENT_MODEL},
         "filter_stats": stats,
         "articles": [],

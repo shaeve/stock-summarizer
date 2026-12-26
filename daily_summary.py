@@ -22,6 +22,8 @@ def generate_daily_summary(report: dict) -> str:
     if not report["articles"]:
         lines.append("The news search was busy, so nothing could be found. Try again in a few minutes."
                      if report.get("search_busy") else
+                     "Stories were found, but the news sites didn't let StockN open them. Try again later."
+                     if report.get("pages_unreadable") else
                      "No financial articles passed the filters, so no summary could be generated.")
         return "\n".join(lines)
 

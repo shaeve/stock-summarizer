@@ -59,3 +59,14 @@ def test_filter_stats_add_up():
     kept, stats = filter_articles(arts)
     assert len(kept) == stats["kept"] == 1
     assert stats["too_short"] == 1 and stats["off_topic"] == 1
+
+
+def test_one_lifestyle_word_and_its_plural_count_once():
+    assert not has_negative_content("The hotel group beat estimates as revenue at its hotels grew.")
+    assert has_negative_content("A hotel with a restaurant.")
+
+
+def test_boilerplate_is_matched_as_whole_words():
+    kept = "The market primed for gains. Google said advertisement revenue rose 10%."
+    assert strip_boilerplate(kept) == kept
+    assert strip_boilerplate("Read this on ET Prime. Shares rose. Story continues below Advertisement.") == "Shares rose."

@@ -51,6 +51,16 @@ TOPIC_FEEDS = [
     ("CNBC", "https://www.cnbc.com/id/10001147/device/rss/rss.html"),   # business
     ("CNBC", "https://www.cnbc.com/id/15839069/device/rss/rss.html"),   # investing
 ]
+# Topics that are ordinary words, not names (see _mentions).
+EVERYDAY_WORDS = set("""
+    airline airlines auto autos automobile automobiles aviation bank banking banks biotech bond bonds car cars cement
+    chemicals chip chips commodities commodity construction consumer copper crude currency defence defense diesel earnings
+    economy electric electricity energy estate exports finance financial food fuel gas gold government health healthcare
+    housing industry inflation infrastructure insurance interest jobs loans manufacturing market markets media metal
+    metals mining money natural oil pharma pharmaceutical pharmaceuticals power property rate rates real renewable
+    renewables retail semiconductor semiconductors shipping silver software solar startup startups steel stock stocks sugar
+    tariff tariffs tax taxes tech technology telecom textile textiles tobacco trade travel unemployment utilities vehicle
+    vehicles wheat wind""".split())
 GDELT_URL = "https://api.gdeltproject.org/api/v2/doc/doc"
 _HEADERS = {"User-Agent": "Mozilla/5.0"}
 
@@ -104,15 +114,29 @@ MOCK_ARTICLES = [
 ]
 
 
+def _download(url: str) -> requests.Response:
+    """Like requests.get, but gives up on pages that are too big or too slow.
+
+    The timeout in requests only limits each wait for data, so a page that trickles in could
+    hold up everybody's reports."""
+    deadline = time.monotonic() + config.SCRAPE_DEADLINE_S
+    with requests.get(url, headers=_HEADERS, timeout=config.SCRAPE_TIMEOUT_S, stream=True) as response:
+        body = b""
+        while chunk := response.raw.read1(65536, decode_content=True):  # whatever has arrived so far
+            body += chunk
+            if len(body) > config.MAX_PAGE_BYTES or time.monotonic() > deadline:
+                raise requests.RequestException("page too big or too slow")
+        response._content = body  # so that .text and .content work as usual
+        return response
+
+
 def fetch_full_article(url: str) -> str:
     """Scrape the article body, dropping navigation and boilerplate. Returns '' on failure."""
     if not url:
         return ""
     try:
-        response = requests.get(
-            url, headers=_HEADERS, timeout=config.SCRAPE_TIMEOUT_S
-        )
-        if response.status_code != 200:
+        response = _download(url)
+        if response.status_code != 200 or "html" not in response.headers.get("content-type", "html").lower():
             return ""
         if "charset" not in response.headers.get("content-type", "").lower():
             response.encoding = response.apparent_encoding  # avoid mojibake like "worldâ€™s"
@@ -131,7 +155,7 @@ def fetch_full_article(url: str) -> str:
 def build_query(topic: str | None = None) -> str:
     """Market-wide query, or a company/sector query that still stays on market news."""
     if topic and topic.strip():
-        return f'"{_clean_topic(topic)}" AND (stock OR shares OR earnings OR market OR revenue)'
+        return f'"{clean_topic(topic)}" AND (stock OR shares OR earnings OR market OR revenue)'
     return BASE_QUERY
 
 
@@ -142,22 +166,22 @@ def fetch_real_news(api_key: str, num_articles: int = 30, topic: str | None = No
         "language": "en",
         "sortBy": "publishedAt",
         "pageSize": min(num_articles, 100),
-        "apiKey": api_key,
     }
     try:
-        response = requests.get("https://newsapi.org/v2/everything", params=params, timeout=10)
+        response = requests.get("https://newsapi.org/v2/everything", params=params, timeout=10,
+                                headers={"X-Api-Key": api_key})  # not in the address, which error messages repeat
         data = response.json()
         if data.get("status") != "ok":
             print(f"NewsAPI error: {data.get('message')}")
             return []
     except Exception as e:
-        print(f"API fetch failed: {e}")
+        print(f"API fetch failed: {type(e).__name__}")
         return []
 
     items = [{"title": it.get("title") or "",
-              "source": (it.get("source") or {}).get("name", ""),
-              "url": it.get("url", ""),
-              "published_at": it.get("publishedAt", ""),
+              "source": (it.get("source") or {}).get("name") or "",
+              "url": it.get("url") or "",
+              "published_at": it.get("publishedAt") or "",
               "blurb": f"{it.get('description') or ''} {it.get('content') or ''}"}
              for it in data.get("articles", [])]
     print(f"NewsAPI returned {len(items)} articles; scraping full text...")
@@ -195,17 +219,20 @@ def scrape_items(items: list, via: str) -> list:
     return articles
 
 
-def _clean_topic(topic: str | None) -> str:
+def clean_topic(topic: str | None) -> str:
     """Letters, digits and simple punctuation only, so a visitor's input can't
     break out of the quotes in a search query."""
-    return re.sub(r"\s+", " ", re.sub(r"[^\w\s&.\-]", " ", topic or "")).strip()[:60]
+    topic = re.sub(r"\s+", " ", re.sub(r"[^\w\s&.\-]", " ", topic or "")).strip()[:60]
+    return topic if re.search(r"\w", topic) else ""  # "..." or "&" is not a topic
 
 
 def _mentions(topic: str, text: str) -> bool:
-    """Whole-word match, any case. If the topic was typed with a capital, the text
-    must have one too, so "Reliance" doesn't match "reliance on imports"."""
+    """Whole-word match, any case. If a name was typed with a capital, the text must have
+    one too, so "Reliance" doesn't match "reliance on imports". Sectors and other everyday
+    words are the exception: phones write "Oil", but most articles write "oil"."""
     hits = re.findall(rf"(?<!\w){re.escape(topic)}(?!\w)", text, re.IGNORECASE)
-    return any(h[0].isupper() or not topic[0].isupper() for h in hits)
+    any_case = not topic[0].isupper() or all(w in EVERYDAY_WORDS for w in topic.lower().split())
+    return any(any_case or h[0].isupper() for h in hits)
 
 
 def _plain(markup: str) -> str:
@@ -231,15 +258,20 @@ def parse_feed(xml: bytes, source: str, now: datetime | None = None) -> list:
     return sorted(items, key=lambda i: i["published_at"], reverse=True)
 
 
-def _download_feed(feed: tuple) -> list:
+class SearchBusy(Exception):
+    """A news source refused or didn't answer, which is not the same as finding nothing."""
+
+
+def _download_feed(feed: tuple) -> list | None:
+    """The feed's items, or None if it couldn't be read."""
     source, url = feed
     try:
-        response = requests.get(url, headers=_HEADERS, timeout=10)
+        response = _download(url)
         response.raise_for_status()
         return parse_feed(response.content, source)
     except Exception as e:  # one broken feed must not stop the others
         print(f"  Feed failed ({source}): {type(e).__name__}")
-        return []
+        return None
 
 
 def fetch_rss_items(topic: str = "") -> list:
@@ -247,8 +279,10 @@ def fetch_rss_items(topic: str = "") -> list:
     sources = RSS_FEEDS + (TOPIC_FEEDS if topic else [])
     with ThreadPoolExecutor(max_workers=8) as pool:
         feeds = list(pool.map(_download_feed, sources))
+    if all(f is None for f in feeds):
+        raise SearchBusy("no feed answered")
     seen, items = set(), []
-    for row in zip_longest(*feeds):
+    for row in zip_longest(*[f or [] for f in feeds]):
         for item in row:
             if item is None or item["url"] in seen:
                 continue
@@ -256,10 +290,6 @@ def fetch_rss_items(topic: str = "") -> list:
             if not topic or _mentions(topic, f"{item['title']} {item['blurb']}"):
                 items.append(item)
     return items
-
-
-class SearchBusy(Exception):
-    """The news search refused or didn't answer, which is not the same as finding nothing."""
 
 
 def fetch_gdelt_items(topic: str, limit: int) -> list:
@@ -272,8 +302,6 @@ def fetch_gdelt_items(topic: str, limit: int) -> list:
             response = requests.get(GDELT_URL, params=params, headers=_HEADERS, timeout=25)
         except requests.RequestException as e:
             raise SearchBusy(type(e).__name__) from e
-        if response.status_code >= 500:
-            raise SearchBusy(f"server error {response.status_code}")
         if response.status_code == 429:
             if wait is None:
                 raise SearchBusy("too many requests")
@@ -281,9 +309,8 @@ def fetch_gdelt_items(topic: str, limit: int) -> list:
             continue
         try:
             found = response.json().get("articles", [])
-        except Exception as e:  # it answers in plain text when it rejects a query
-            print(f"GDELT search failed: {type(e).__name__}")
-            return []
+        except ValueError:  # an error page, or plain text when it rejects a query
+            raise SearchBusy(f"no usable answer (status {response.status_code})") from None
         items = []
         for a in found:
             title = re.sub(r"\s+([.,;:!?%)])", r"\1", _plain(a.get("title")))  # "U . S ." -> "U. S."
@@ -292,15 +319,22 @@ def fetch_gdelt_items(topic: str, limit: int) -> list:
                           "published_at": f"{seen[:4]}-{seen[4:6]}-{seen[6:8]}T{seen[9:11]}:{seen[11:13]}:00Z"
                           if len(seen) >= 13 else ""})
         return items
-    return []
 
 
 def fetch_free_news(num_articles: int, topic: str | None = None, problems: list | None = None) -> list:
     """Live news without an API key: RSS feeds, plus GDELT for a topic.
 
-    Adds "search busy" to `problems` if GDELT didn't answer, so the page can say so."""
-    topic = _clean_topic(topic)
-    articles = scrape_items(fetch_rss_items(topic)[:num_articles], "RSS feeds")
+    Adds "search busy" to `problems` if a source didn't answer, and "pages unreadable" if stories
+    were found but none could be opened, so the page can say so."""
+    topic = clean_topic(topic)
+    problems = [] if problems is None else problems
+    try:
+        found = fetch_rss_items(topic)[:num_articles]
+    except SearchBusy as e:
+        print(f"RSS failed: {e}")
+        found = []
+        problems.append("search busy")
+    articles = scrape_items(found, "RSS feeds")
     if topic and len(articles) < num_articles:
         have = {a["url"] for a in articles}
         try:
@@ -308,9 +342,12 @@ def fetch_free_news(num_articles: int, topic: str | None = None, problems: list 
         except SearchBusy as e:
             print(f"GDELT search failed: {e}")
             extra = []
-            if problems is not None:
-                problems.append("search busy")
-        articles += scrape_items(extra[:num_articles - len(articles)], "GDELT")
+            problems.append("search busy")
+        extra = extra[:num_articles - len(articles)]
+        found += extra
+        articles += scrape_items(extra, "GDELT")
+        if found and not articles:
+            problems.append("pages unreadable")
     if topic:  # a search hit can be about something else entirely
         articles = [a for a in articles if _mentions(topic, f"{a['title']} {a['text'][:1500]}")]
     return articles
@@ -327,7 +364,7 @@ def get_news_articles(num_articles: int = config.DEFAULT_NUM_ARTICLES,
         articles = fetch_real_news(api_key, num_articles, topic) if api_key else []
         if not articles:
             articles = fetch_free_news(num_articles, topic, problems)
-        if articles or _clean_topic(topic):
+        if articles or clean_topic(topic):
             return articles
         print("No live source answered.")
     print("Using sample (mock) articles.")

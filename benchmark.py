@@ -91,10 +91,12 @@ def main():
 
     samples = load_samples(a.n)
     print(f"Loaded {len(samples)} finance-related CNN/DailyMail test articles.")
-    bart, lead = [], []
+    bart, lead, fallbacks = [], [], 0
     for i, (article, ref) in enumerate(samples, 1):
         print(f"  {i}/{len(samples)}")
-        bart.append((ref, summarize_article(article)[0]))
+        summary, method = summarize_article(article)
+        bart.append((ref, summary))
+        fallbacks += method != "bart"  # then the article's own sentences are scored, not BART's
         lead.append((ref, " ".join(split_sentences(article)[:3])))
 
     b, l = score_all(bart), score_all(lead)
@@ -102,10 +104,12 @@ def main():
         "n": len(samples),
         "model": config.SUMMARIZER_MODEL,
         "backend": config.SUMMARIZER_BACKEND,
+        "not_by_bart": fallbacks,
         "bart": {k: round(mean(b[k]), 4) for k in METRICS},
         "lead3": {k: round(mean(l[k]), 4) for k in METRICS},
         "bart_minus_lead3": compare(b, l),
     }
+    print(f"\nSummaries BART didn't write itself: {fallbacks} of {len(samples)}")
     print(f"\n{'':8}{'BART':>8}{'Lead-3':>8}{'lead':>9}   95% range           BART better on")
     for k in METRICS:
         c = result["bart_minus_lead3"][k]

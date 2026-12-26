@@ -8,7 +8,7 @@ summary against its own source article:
   the article. Useful as a sanity check, but NOT the benchmark ROUGE reported
   in papers, which needs reference summaries. For that, run benchmark.py.
 * Number faithfulness: share of figures in the summary (prices, %, counts)
-  that also appear in the article. A financial summary with an invented number
+  that also appear in the article, with the same size (million, billion). A financial summary with an invented number
   is worse than useless, and this catches the most damaging kind of
   hallucination.
 * Wrong currency: a price whose number is in the article, but with another currency.
@@ -41,16 +41,40 @@ def extract_numbers(text: str) -> set:
     return nums
 
 
+_SIZE_RE = re.compile(r"(\d[\d,]*(?:\.\d+)?)(?:[\s-]?(thousand|million|billion|trillion|lakh|crore|mn|bn|tn)|([mb]))?\b", re.I)
+_SIZES = {"mn": "million", "m": "million", "bn": "billion", "b": "billion", "tn": "trillion"}
+
+
+def sizes(text: str) -> dict:
+    """{number: the size words written after it}, e.g. {"2.5": {"million"}}. No size word counts as ""."""
+    found = {}
+    for number, word, letter in _SIZE_RE.findall(text):
+        word = (word or letter).lower()
+        for n in extract_numbers(number):
+            found.setdefault(n, set()).add(_SIZES.get(word, word))
+    return found
+
+
+def wrong_sizes(original: str, summary: str) -> dict:
+    """{number: size} for numbers that the article only gives with another size: $2.5 million, not billion."""
+    source = sizes(original)
+    return {n: size for n, used in sizes(summary).items() for size in used
+            if size and source.get(n) and "" not in source[n] and size not in source[n]}
+
+
 def number_faithfulness(original: str, summary: str):
-    """Fraction of summary numbers present in the source, or None if the summary has none."""
+    """Fraction of summary numbers supported by the source, or None if the summary has none."""
     in_summary = extract_numbers(summary)
     if not in_summary:
         return None
-    return len(in_summary & extract_numbers(original)) / len(in_summary)
+    wrong = (in_summary - extract_numbers(original)) | set(wrong_sizes(original, summary))
+    return 1 - len(wrong) / len(in_summary)
 
 
 def unsupported_numbers(original: str, summary: str) -> list:
-    return sorted(extract_numbers(summary) - extract_numbers(original))
+    """Figures in the summary that aren't in the article, or are there with another size."""
+    return sorted((extract_numbers(summary) - extract_numbers(original))
+                  | {f"{n} {size}" for n, size in wrong_sizes(original, summary).items()})
 
 
 # A sign or code before the number, or a word after it: "$5", "Rs 5", "5 billion dollars".

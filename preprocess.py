@@ -19,7 +19,8 @@ BOILERPLATE_PHRASES = [
     "top searched companies", "other useful links", "top calculators",
     "track latest market news", "expert advice on etmarkets", "cookie",
     "subscribe now", "sign in to read", "terms of service", "privacy policy",
-    "newsletter", "all rights reserved", "click here", "advertisement",
+    "newsletter", "all rights reserved", "click here", "below advertisement", "skip advertisement",
+    "advertisement scroll", "scroll to continue",
 ]
 
 # Articles containing these are notices or opinion pieces, not news: reject.
@@ -74,6 +75,7 @@ def _compile(words):
 _FIN_RE = _compile(STRONG_FINANCIAL_KEYWORDS)
 _HARD_RE = _compile(HARD_BLOCKERS)
 _SOFT_RE = _compile(SOFT_BLOCKERS)
+_BOILERPLATE_RE = _compile(BOILERPLATE_PHRASES)
 _SENT_SPLIT = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"'])")
 
 
@@ -92,7 +94,7 @@ def split_sentences(text: str) -> list:
 
 def strip_boilerplate(text: str) -> str:
     keep = [s for s in split_sentences(text)
-            if not any(p in s.lower() for p in BOILERPLATE_PHRASES)]
+            if not _BOILERPLATE_RE.search(s.lower())]
     return " ".join(keep)
 
 
@@ -109,19 +111,19 @@ def has_negative_content(text: str) -> bool:
     low = text.lower()
     if _HARD_RE.search(low):
         return True
-    return len(set(_SOFT_RE.findall(low))) >= 2
+    return len({_singular(w, SOFT_BLOCKERS) for w in _SOFT_RE.findall(low)}) >= 2  # "hotel, hotels" is one
 
 
-def _singular(w: str) -> str:
+def _singular(w: str, words: list) -> str:
     for suf in ("es", "s"):
-        if w.endswith(suf) and w[: -len(suf)] in STRONG_FINANCIAL_KEYWORDS:
+        if w.endswith(suf) and w[: -len(suf)] in words:
             return w[: -len(suf)]
     return w
 
 
 def financial_keyword_hits(text: str) -> int:
     """Distinct market keywords; 'share' and 'shares' count once."""
-    return len({_singular(w) for w in _FIN_RE.findall(text.lower())})
+    return len({_singular(w, STRONG_FINANCIAL_KEYWORDS) for w in _FIN_RE.findall(text.lower())})
 
 
 def is_financial_news(text: str, title: str = "") -> bool:

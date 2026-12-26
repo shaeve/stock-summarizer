@@ -89,7 +89,7 @@ the clearest good and bad facts side by side, and quality checks on the summarie
 2. **Filter** out junk: page boilerplate, notices, crypto, celebrity news, duplicates.
 3. **Summarise** each article with **BART**, a transformer that writes new sentences.
 4. **Score sentiment** of each article with **RoBERTa**, a transformer that I fine-tuned
-   on finance posts (89.6% accuracy; the first version, a ready-made FinBERT, scored 72.5%).
+   on finance posts (89.3% accuracy; the first version, a ready-made FinBERT, scored 72.0%).
 5. **Combine** the sentiment scores into a market mood and a per-sector breakdown.
 6. **Evaluate** each summary (ROUGE overlap, whether its numbers are real, how much it rewrites).
 7. **Save** the report (Markdown and JSON) and show it in a **Streamlit** web app or the terminal.
@@ -351,7 +351,7 @@ This project starts from two published models:
 - `FacebookAI/roberta-base`: RoBERTa, pre-trained only. It understands English but has never been taught to judge tone.
 
 **What did this project train itself?** RoBERTa's top 6 layers and a new classifier, on 8,320 labelled finance posts. It
-scores 89.6% on unseen posts. The project began with a ready-made FinBERT (72.5%), then a fine-tuned FinBERT (86.3%).
+scores 89.3% on unseen posts. The project began with a ready-made FinBERT (72.0%), then a fine-tuned FinBERT (86.4%).
 Section 7.6 tells the whole story.
 
 **Why freeze the lower layers?** Lower layers learn general language (words, grammar) and higher layers
@@ -423,7 +423,7 @@ parameters including a larger vocabulary, but better training:
 **Why does it beat FinBERT here?** Both were fine-tuned on the same 8,320 posts. RoBERTa's better general English mattered
 more than FinBERT's early start in finance, because the finance part could be learned from the posts. That is the likely
 reason, not a proven one: the RoBERTa run also trained more layers (6 instead of 4) for one more round. What was measured is that this
-setup scores 3.3 points higher.
+setup scores 2.9 points higher.
 
 **Important design consequence:** the model was trained on **short posts**, about a sentence each. So
 the project scores each sentence separately and averages, instead of feeding a
@@ -525,17 +525,17 @@ and their licence. If an interviewer asks, say which is which.
 
 | Advantages | Disadvantages |
 |---|---|
-| Most accurate of the three versions tested: 89.6% | Trained on short posts, while the app reads news sentences |
-| Rarely swaps good and bad news: 0.8% of posts | Misses about 18% of the positive and negative posts, mostly by calling them neutral |
-| Its confidence means something: 96.9% right when over 90% sure | Scores are often extreme, close to +1 or -1 |
+| Most accurate of the three versions tested: 89.3% | Trained on short posts, while the app reads news sentences |
+| Rarely swaps good and bad news: 0.7% of posts | Misses about 18% of the positive and negative posts, mostly by calling them neutral |
+| Its confidence means something: 96.8% right when over 90% sure | Scores are often extreme, close to +1 or -1 |
 | Small enough to score a whole briefing in seconds | Unsure when a rising number is bad news, such as inflation |
 | MIT licence, for the model and the training posts | One score per sentence, not one for each company mentioned in it |
 | Only the trained 86 MB is stored in the project | Works only with the exact version of RoBERTa it was trained on, so that is fixed in `config.py` |
 
 | Alternative | Why it's tempting | Why it wasn't kept | Tested? |
 |---|---|---|---|
-| FinBERT, ready-made | Made for finance, no training | 72.5% on the test posts | **Yes** |
-| FinBERT, fine-tuned | Knows finance before training starts | 86.3%, 3.3 points lower, and its licence is non-commercial | **Yes** |
+| FinBERT, ready-made | Made for finance, no training | 72.0% on the test posts | **Yes** |
+| FinBERT, fine-tuned | Knows finance before training starts | 86.4%, 2.9 points lower, and its licence is non-commercial | **Yes** |
 | Word lists (VADER, Loughran-McDonald) | Tiny, and easy to explain | They count words and miss context such as "losses narrowed" | No |
 | DeBERTa | Often a little more accurate than RoBERTa | Slower, and harder to train on a laptop | No |
 | RoBERTa-large | More capacity | About three times the size, too much next to BART on a 2.7 GB host | No |
@@ -576,7 +576,7 @@ methods such as LoRA and adapters.
 | Task | One of 3 labels for each post | **Single-label multi-class sequence classification** |
 | Trained | 43,120,131 of 124,647,939 weights (34.6%) | **Partial fine-tuning** |
 | New part | Dropout, 768 to 768 with tanh, dropout, 768 to 3: 592,899 weights | A **classification head** on the `<s>` token, **randomly initialised** |
-| Data | 8,320 posts to train, 920 to validate, 2,388 to test | A **hold-out split**, not cross-validation |
+| Data | 8,320 posts to train, 920 to validate, 2,194 to test | A **hold-out split**, not cross-validation |
 | How it was split | Posts with the same first six words stay on the same side | A **grouped split**, which prevents leakage |
 | Input | The post as written, links and tickers included, cut at 96 tokens | **Truncation.** The middle post has 25 tokens, and only one was cut |
 | Padding | To the longest post in each batch | **Dynamic padding** with an **attention mask** |
@@ -749,9 +749,9 @@ free host has.
 | Component | Its job |
 |---|---|
 | `train_tone.py` | Cleans the training posts, fine-tunes RoBERTa, saves the trained layers to `model/` |
-| `benchmark_tone.py` | Measures tone accuracy on 2,388 posts labelled by people |
+| `benchmark_tone.py` | Measures tone accuracy on 2,194 posts labelled by people |
 | `benchmark.py` | Measures BART against human-written summaries and Lead-3 |
-| `tests/` | 81 automated tests, with the big models replaced by stand-ins |
+| `tests/` | 101 automated tests, with the big models replaced by stand-ins |
 
 ### 4.4 How the files depend on each other
 
@@ -843,13 +843,15 @@ A public app meets every kind of failure sooner or later. Each one has a planned
 | What fails | What StockN does | What the reader sees |
 |---|---|---|
 | One news feed | Skips it and uses the others | Nothing unusual |
-| A page can't be downloaded, or has a paywall | Uses the headline and short description | A warning under "Check these yourself" |
-| GDELT says "too many requests", or doesn't answer | Waits 8 seconds, then 12, then gives up | A message that the search was busy and stories may be missing |
+| A page can't be downloaded, is very slow or huge, or has a paywall | Uses the headline and short description | A warning under "Check these yourself" |
+| GDELT says "too many requests", refuses, or doesn't answer | Waits 8 seconds, then 12, then gives up | A message that the search was busy and stories may be missing |
 | Every source, for a whole-market briefing | Uses the 10 sample articles | A clear message that these are samples |
 | Every source, for a company search | Shows nothing | A message. Tesla news for a Reliance search would mislead |
+| Stories are found, but no page can be opened | Shows nothing | A message that stories exist but couldn't be opened |
+| The briefing can't be saved (a full disk) | Shows it anyway, and writes the reason to the log | Nothing unusual |
 | BART crashes or writes nothing | Uses the article's first two sentences | A note |
 | BART changes a currency | Drops the summary, uses the article's first two sentences | A note |
-| BART writes a figure that isn't in the article | Keeps the summary, flags the figure | A warning |
+| BART writes a figure that isn't in the article, or changes million to billion | Keeps the summary, flags the figure | A warning |
 | The trained layers don't fit the model | Stops with an error, because the scores would be random | "Please try again" |
 | Anything else | Writes the reason to the server log | "The report could not be built" |
 
@@ -863,6 +865,7 @@ This happens on a laptop, before the app runs. The app only uses the result.
 flowchart TD
     T["Training file<br/>9,543 posts"] --> C["Remove repeats, test posts<br/>and near-copies"]
     X["Test file<br/>2,388 posts"] -. "used to find copies" .-> C
+    X --> U["Leave out 194 that start<br/>like a training post"]
     C --> K["9,240 posts"]
     K --> TR["8,320 to train on"]
     K --> HO["920 held back"]
@@ -871,8 +874,8 @@ flowchart TD
     F --> P["Pick the best round"]
     HO --> P
     P --> S["Save the trained part<br/>86 MB file in model/"]
-    S --> E["Test once: 89.6%"]
-    X --> E
+    S --> E["Test once: 89.3%"]
+    U -- "2,194 posts" --> E
     S --> APP["Used by the app"]
 ```
 
@@ -948,15 +951,18 @@ in the code.** (It used to be; see section 9.)
 **`parse_feed`** reads the XML, cleans the text, converts dates to UTC and drops stories
 older than 4 days. **`fetch_rss_items`** takes one story from each feed in turn, so no
 site dominates, and removes repeats. For a topic it also reads `TOPIC_FEEDS` and keeps
-stories that mention the topic. `_mentions` matches whole words, and a topic typed with a
-capital must appear with one, so "Reliance" doesn't match "reliance on imports".
+stories that mention the topic. `_mentions` matches whole words, and a name typed with a
+capital must appear with one, so "Reliance" doesn't match "reliance on imports". Ordinary words such as oil, banks and
+inflation (`EVERYDAY_WORDS`) are the exception, because phones write "Oil" while most articles write "oil". If no feed can be
+read at all, it raises `SearchBusy`.
 
 **`fetch_gdelt_items`** allows for GDELT's limit of one request every 5 seconds: when it
-answers "429 Too Many Requests", the code waits 8 seconds, then 12, then gives up. If GDELT refuses, doesn't answer or has a
-server error, it raises `SearchBusy`, so the page can tell "the search didn't work" from "there is no news".
+answers "429 Too Many Requests", the code waits 8 seconds, then 12, then gives up. If GDELT refuses, doesn't answer or sends
+anything other than results, it raises `SearchBusy`, so the page can tell "the search didn't work" from "there is no news".
 
-**`_clean_topic`** removes quotes and symbols from what a visitor types, so the text can't
-change the meaning of the search query.
+**`clean_topic`** removes quotes and symbols from what a visitor types, so the text can't
+change the meaning of the search query. The pipeline does this once, so the search, the title and the history all use the
+same words. Symbols alone, such as "???", count as no topic.
 
 **`BASE_QUERY`** is a NewsAPI search string:
 `("stock market" OR stocks OR shares OR earnings OR IPO OR NYSE OR NASDAQ OR Sensex OR Nifty OR "Federal Reserve" OR "S&P 500" OR "crude oil")`.
@@ -969,7 +975,8 @@ Reliance sports sponsorship.
 **`fetch_real_news(api_key, num_articles, topic)`**:
 
 1. Calls `https://newsapi.org/v2/everything` with `language=en`,
-   `sortBy=publishedAt` (newest first), `pageSize` (max 100).
+   `sortBy=publishedAt` (newest first), `pageSize` (max 100). The key goes in a header and not in the address, because error
+   messages repeat the address.
 2. If NewsAPI's JSON `status` isn't `"ok"`, prints its message and returns `[]`.
 3. **Scrapes all article URLs in parallel** with `ThreadPoolExecutor(max_workers=8)`
    and `pool.map(fetch_full_article, urls)`. `map` returns results in the same
@@ -988,8 +995,9 @@ adds `[+1234 chars]`. That's not enough to summarise.
 **`fetch_full_article(url)`**: downloads one page and extracts the article text:
 
 1. `requests.get` with a browser-like `User-Agent` (some sites block the default
-   Python one) and a 6-second timeout.
-2. Non-200 response → `""`.
+   Python one) and a 6-second timeout. That timeout only limits each wait for data, so `_download` also stops after
+   15 seconds or 3 MB in total. Otherwise one page that trickles in could hold up everybody's briefing.
+2. Non-200 response, or something that isn't a web page (a PDF, for example) → `""`.
 3. If the server didn't declare a charset, use `apparent_encoding` (guessed from
    the bytes). Otherwise `requests` assumes ISO-8859-1 and you get garbage like `â€™`
    instead of `'`.
@@ -1023,7 +1031,7 @@ mood. Filtering is as important as the models.
 
 | List | Effect | Examples |
 |---|---|---|
-| `BOILERPLATE_PHRASES` | Remove just **that sentence** | "cookie", "subscribe now", "privacy policy", "all rights reserved" |
+| `BOILERPLATE_PHRASES` | Remove just **that sentence** (whole words, so "mark**et prime**d" is safe) | "cookie", "subscribe now", "privacy policy", "all rights reserved" |
 | `JUNK_PHRASES` | Reject the **whole article** | "annual general meeting", "op-ed", "will host a conference call", "commemorative coin" |
 | `STRONG_FINANCIAL_KEYWORDS` | Evidence it's market news | stock, share, ipo, nasdaq, sensex, earnings, dividend, federal reserve, merger... |
 | `HARD_BLOCKERS` | **One** match rejects | bitcoin, ethereum, crypto, nft, f-35... |
@@ -1071,9 +1079,9 @@ long, specific phrases).
 fragments and headline-only items.
 
 **`has_negative_content(text)`**: true if any hard blocker matches, or two
-**different** soft blockers match (`len(set(findall(...))) >= 2`).
+**different** soft blockers match. "Hotel" and "hotels" count as one.
 
-**`_singular(w)` and `financial_keyword_hits(text)`**: count **distinct** market
+**`_singular(w, words)` and `financial_keyword_hits(text)`**: count **distinct** market
 keywords, treating "share" and "shares" as one. Without this, a book list that said
 "shares a list" and "share picks" scored 2 and passed.
 
@@ -1332,10 +1340,12 @@ Explained in depth in section 7. The functions:
 - `extract_numbers(text)`: finds numbers with the regex `\d[\d,]*(?:\.\d+)?` and
   normalises them: remove commas (`480,000` → `480000`), drop a trailing dot, drop
   trailing zeros after a decimal point (`2.50` → `2.5`).
-- `number_faithfulness(original, summary)`: share of the summary's numbers found in
+- `number_faithfulness(original, summary)`: share of the summary's numbers supported by
   the source. `None` if the summary has no numbers.
-- `unsupported_numbers(original, summary)`: the summary numbers not in the source
+- `unsupported_numbers(original, summary)`: the summary numbers not in the source, or there with another size
   (shown as a warning in the app).
+- `sizes(text)` and `wrong_sizes(original, summary)`: the size word after each number (million, billion, crore), and the
+  numbers whose size changed. `2.5mn`, `2.5M` and `2.5 million` count as the same.
 - `wrong_currencies(original, summary)`: amounts whose number is in the source, but only with another currency. `money()`
   finds the amounts and treats different spellings as one currency (`Rs 500`, `₹500` and `500 rupees`). If the article gives
   no currency, there's nothing to compare, so nothing is flagged.
@@ -1348,7 +1358,7 @@ Explained in depth in section 7. The functions:
 
 **`run_pipeline(num_articles, topic, use_mock, articles, progress, max_stories)`**:
 
-1. **Fetch** (skipped if `articles` is passed in, which the tests do with sample data).
+1. **Clean the topic**, then **fetch** (fetching is skipped if `articles` is passed in, which the tests do with sample data).
 2. **Filter** → `clean, stats`, then keep the first `max_stories`. Build the `report` skeleton. If nothing is left,
    return early with an empty report.
 3. **Summarise** each clean article (progress fraction goes from 0.2 to 0.8).
@@ -1390,7 +1400,7 @@ quality" section. If no articles survived, it says so instead.
 ### `save_output.py`: saving and history
 
 - **`_output_dir()`**: tries `outputs/`, then a folder in the system temp directory.
-  It tests each by actually writing and deleting a small file, because "the folder
+  It tests each by actually writing a small temporary file, because "the folder
   exists" doesn't mean "I can write to it" (Streamlit Cloud's file system is
   read-only except for temp). The old check, `os.path.exists("/tmp")`, was always
   true on Linux and Mac, so local runs there never saved to `outputs/`.
@@ -1415,7 +1425,7 @@ python main.py --no-save            # don't write to outputs/
 
 It runs the pipeline, prints the Markdown report and timings, and saves if any
 articles were analysed. `sys.stdout.reconfigure(encoding="utf-8")` stops the
-Windows console from crashing on characters like "₹" or "—". `main(argv)` accepts
+output from crashing on characters like "₹" on Windows, also when it goes to a file, so it runs before anything is printed. `main(argv)` accepts
 an argument list so `scheduler.py` can call it directly.
 
 ### `scheduler.py`: repeated runs
@@ -1443,7 +1453,7 @@ somewhere that survives reruns.
   load once, not on every click.
 - **`ReportStore`** (in `web_helpers.py`, also held in `cache_resource`): finished reports,
   keyed by the settings and shared by all visitors for 15 minutes, so repeating a request
-  is instant.
+  is instant. A briefing that may have missed stories, because a search was busy, isn't kept.
 - **`one_at_a_time()`** (in `refresh.py`) is a **lock**: only one report is built at a time, because two
   BART runs at once would overload a small host. Other visitors see "Waiting for another
   report to finish". If the app is updated while they wait, their request starts again on the new code by itself.
@@ -1457,7 +1467,7 @@ sentiment filter (which triggers a rerun) would make the report vanish.
   summarise, 3-20; a sample briefing) and a button. It is an `st.form`, so moving a slider doesn't rerun the
   page, and pressing Enter in the box sends the request.
 - **Progress bar** driven by the pipeline's `progress` callback.
-- **Briefing:** the market's mood, the sector table and the tone chart side by side; then **Before you decide**; then
+- **Briefing:** a title with what it's about and when it was made (in UTC); the market's mood, the sector table and the tone chart side by side; then **Before you decide**; then
   every story with its number, clickable headline, summary, tone, confidence, source, date and sectors, and a
   warning if a figure isn't in the source. Buttons filter by tone; the numbers don't change when you filter, so
   they always match the chart. Downloads are at the end (`.md` and `.json`).
@@ -1480,7 +1490,8 @@ sentiment filter (which triggers a rerun) would make the report vanish.
 - `safe_url` allows only `http` and `https` links.
 - `public_report` and `excerpt` show a short extract and a link instead of republishing
   whole articles, which belong to their publishers.
-- If a report fails, visitors see a short message and the details go to the server log.
+- If a report fails, visitors see a short message and the details go to the server log. The previous briefing is removed, so
+  Nvidia's news can't be mistaken for Tesla's. If only saving fails, the briefing is still shown.
 
 ### `ui.py`: how the page looks
 
@@ -1510,8 +1521,9 @@ script can:
    first 3000 characters.
 3. For each article, makes a BART summary and a **Lead-3** baseline.
 4. Computes ROUGE of each against the **human-written highlights** (the reference).
-5. Works out BART's average lead over Lead-3 with a 95% range (`bootstrap_range`).
-6. Prints everything and saves it to `outputs/benchmark.json`.
+5. Counts the summaries that BART didn't write itself (the fallback), so they can't pass as BART's.
+6. Works out BART's average lead over Lead-3 with a 95% range (`bootstrap_range`).
+7. Prints everything and saves it to `outputs/benchmark.json`.
 
 If BART scores above Lead-3, the neural model adds value over the trivial baseline.
 It does: see section 10 for the scores. Run it with `pip install datasets` then
@@ -1520,7 +1532,9 @@ nothing, and a smaller one gives different scores.
 
 ### `benchmark_tone.py`: tone accuracy
 
-Downloads 2,388 finance posts labelled by people (217 KB), asks the model for a label for each, and compares the two.
+Downloads 2,388 finance posts labelled by people, leaves out the 194 that start like a post in the training file (`unseen()`), asks
+the model for a label for each of the other 2,194, and compares the two. `normalise()` removes links, tickers and punctuation, and
+`start_of()` takes the first six words, so copies are found even if they were edited a little.
 `report()` works out accuracy, precision, recall, F1 and the confusion matrix, written by hand instead of using a
 library, so you can explain each one. `accuracy_range()` adds a 95% bootstrap range. Results are in section 7.6.
 
@@ -1552,7 +1566,7 @@ later, but a host still counts it as used.
 
 ### `tests/`: automated tests (pytest)
 
-81 tests, a few seconds, no model downloads or internet needed:
+101 tests, under a minute, no model downloads or internet needed:
 
 - `test_preprocess.py`: whole-word matching (the "whether"/"transport" cases), crypto
   still blocked, the 2-keyword rule, live false positives (bail story, book list)
@@ -1568,15 +1582,16 @@ later, but a host still counts it as used.
   (`monkeypatch` replaces BART and RoBERTa with fake functions), checking that every
   article gets a title, summary and sentiment and that the report renders.
 - `test_fetch.py`: RSS parsing, mixing and de-duplicating feeds, company-name matching,
-  GDELT's wait-and-retry, and which source or fallback is used when.
+  GDELT's wait-and-retry, and which source or fallback is used when. A small web site on the test computer sends an endless page
+  and a huge one, to check that both are given up.
 - `test_app.py`: runs the real Streamlit page without a browser: sample report, the how-to guide, the tone
-  filter, live news down, unknown company, and a crash showing a friendly message.
+  filter, live news down, unknown company, a crash showing a friendly message, a full disk, and no old briefing left after a failure.
 - `test_ui.py`: web text can't inject HTML or a `javascript:` link, warnings appear, the candles are ranked
   and keep their sentence range, and no file in the main folder contains an emoji.
 - `test_web_helpers.py`: escaping, link checks, excerpts, and the report cache expiring.
 - `test_refresh.py`: changed code is loaded again, old models are let go, nothing else is touched, and an update waits for
   a report in progress.
-- `test_train_tone.py`: no test post, repeat or lookalike gets into the training data.
+- `test_train_tone.py`: no test post, repeat or lookalike gets into the training data, and none is scored in the test.
 - `test_trained_layers.py`: the new layers replace only their part, and a wrong file is refused.
 - `test_benchmark_tone.py`: accuracy, precision, recall and F1 checked against an example worked out by hand.
 - `test_benchmark.py`: the bootstrap range (clear lead, no lead, repeatable) and win counts.
@@ -1605,7 +1620,9 @@ These are short, but listed so that no part of the code is a surprise.
 | `_dot`, `_finish` | `ui.py` | The coloured square beside a label; the shared look of the charts |
 | `load_samples` | both benchmarks | Loads the test texts and their human answers |
 | `score_all`, `mean_scores` | `benchmark.py` | ROUGE for each article; the averages |
-| `start_of` | `train_tone.py` | The first six words of a post, used to find near-copies and to group the split |
+| `normalise`, `start_of` | `benchmark_tone.py` | A post without links, tickers and punctuation; its first six words. Used to find near-copies and to group the split |
+| `load_posts` | `benchmark_tone.py` | Reads one file of labelled posts |
+| `EVERYDAY_WORDS` | `fetch_news.py` | Topics that are ordinary words, so capitals don't matter |
 
 | Setting | Value | What it does |
 |---|---|---|
@@ -1614,6 +1631,8 @@ These are short, but listed so that no part of the code is a surprise.
 | `TONE_LABELS` | negative, positive, neutral | The label order used in training. A wrong order would swap good and bad |
 | `CONVERTED_MODEL_DIR` | `~/.cache/stock_summarizer` | Where the 8-bit BART is kept |
 | `SUMMARY_MIN_TOKENS` | 30 | Shortest summary, in tokens |
+| `SCRAPE_DEADLINE_S` | 15 | Longest time for one web page, in seconds |
+| `MAX_PAGE_BYTES` | 3,000,000 | Largest web page that is read |
 
 ### Other files
 
@@ -1767,6 +1786,9 @@ summary: "Shares rose 12%."                              → {12} not in source 
 summary: "Shares rose."                                  → no numbers → None (n/a)
 ```
 
+The size counts too: "$2.5 billion" is flagged if the article only says "$2.5 million". If the article leaves the size out somewhere,
+as in "between 2.5 and 3 billion", the check gives the summary the benefit of the doubt.
+
 Limits: it only checks numbers, not names or claims ("Apple" vs. "Google" wouldn't
 be caught), and a number that appears elsewhere in the article could be misused in
 the wrong context. More thorough factual-consistency methods exist (NLI-based or
@@ -1796,22 +1818,26 @@ compression = words in summary / words in source
 
 ### 7.6 Sentiment evaluation
 
-`benchmark_tone.py` compares the model's label with a human label on 2,388 short finance posts (the validation split of
-`zeroshot/twitter-financial-news-sentiment`, MIT licence). None of them, or near-copies, were used in training.
+`benchmark_tone.py` compares the model's label with a human label on 2,194 short finance posts. They come from the validation split of
+`zeroshot/twitter-financial-news-sentiment` (MIT licence), which has 2,388. The other 194 start with the same six words as a post in the
+training file, once links, tickers and punctuation are removed, so they are left out. All three versions are scored on the same posts.
+
+**Why this differs from the 89.6% I first published:** a code review found about 60 test posts with a copy in the training data (section 9.2, story 20).
+Leaving them out changed the result by 0.3 points. It's a small change, but this number can be defended.
 
 | Measure | 1. Ready-made FinBERT | 2. FinBERT, fine-tuned | 3. RoBERTa, fine-tuned | In plain words |
 |---|---|---|---|---|
-| Accuracy | 72.5% (70.8% to 74.3%) | 86.3% (85.1% to 87.7%) | **89.6%** (88.5% to 90.8%) | 1,732, then 2,062, then 2,140 right |
-| Macro F1 | 0.668 | 0.817 | **0.865** | Average of the three F1 scores, so small classes count equally |
-| Good and bad swapped | 2.9% | 1.7% | **0.8%** | 70 posts, then 40, then 19: the most serious mistake |
-| Right when over 90% sure | 85.6% | 93.0% | **96.9%** | Its confidence can be trusted more |
+| Accuracy | 72.0% (70.2% to 73.8%) | 86.4% (85.0% to 87.8%) | **89.3%** (88.1% to 90.7%) | 1,580, then 1,896, then 1,960 right |
+| Macro F1 | 0.661 | 0.817 | **0.861** | Average of the three F1 scores, so small classes count equally |
+| Good and bad swapped | 2.9% | 1.4% | **0.7%** | 64 posts, then 30, then 15: the most serious mistake |
+| Right when over 90% sure | 85.5% | 93.1% | **96.8%** | Its confidence can be trusted more |
 
-Always answering "neutral" scores 65.6%, so that's what no model at all would get.
+Always answering "neutral" scores 66.1%, so that's what no model at all would get.
 
 **Are the gains real?** A paired bootstrap compares two versions post by post:
 
-- Version 3 against version 1: 17.1 points better, range 15.2 to 18.9. It fixed 514 mistakes and made 106 new ones.
-- Version 3 against version 2: 3.3 points better, range 2.0 to 4.7. It fixed 164 and made 86 new ones.
+- Version 3 against version 1: 17.3 points better, range 15.2 to 19.4. It fixed 484 mistakes and made 104 new ones.
+- Version 3 against version 2: 2.9 points better, range 1.6 to 4.2. It fixed 148 and made 84 new ones.
 
 Neither range includes zero, so neither gain is luck.
 
@@ -1819,13 +1845,13 @@ Neither range includes zero, so neither gain is luck.
 
 | Label | Precision | Recall | F1 | Posts |
 |---|---|---|---|---|
-| Positive | 0.854 | 0.827 | 0.841 | 475 |
-| Negative | 0.840 | 0.816 | 0.827 | 347 |
-| Neutral | 0.920 | 0.935 | 0.927 | 1,566 |
+| Positive | 0.847 | 0.823 | 0.835 | 429 |
+| Negative | 0.843 | 0.803 | 0.822 | 314 |
+| Neutral | 0.917 | 0.934 | 0.925 | 1,451 |
 
-- **Precision** = of everything it called negative, how much really was. It said "negative" 337 times and was right 283
-  times: 283 / 337 = 0.840. The first version managed 264 / 535 = 0.493.
-- **Recall** = of everything that really was negative, how much it found: 283 / 347 = 0.816.
+- **Precision** = of everything it called negative, how much really was. It said "negative" 299 times and was right 252
+  times: 252 / 299 = 0.843. The first version managed 239 / 494 = 0.484.
+- **Recall** = of everything that really was negative, how much it found: 252 / 314 = 0.803.
 - **F1** = 2 x precision x recall / (precision + recall). It is only high when both are.
 
 The **confusion matrix** shows where the mistakes go. Rows are the human label, columns are the model's, and the first
@@ -1833,26 +1859,26 @@ version's numbers are in brackets:
 
 | | Said negative | Said positive | Said neutral |
 |---|---|---|---|
-| **Really negative** | 283 (264) | 7 (12) | 57 (71) |
-| **Really positive** | 12 (58) | 393 (284) | 70 (133) |
-| **Really neutral** | 42 (213) | 60 (169) | 1,464 (1,184) |
+| **Really negative** | 252 (239) | 7 (9) | 55 (66) |
+| **Really positive** | 8 (55) | 353 (252) | 68 (122) |
+| **Really neutral** | 39 (200) | 57 (162) | 1,355 (1,089) |
 
 Most of the gain is in the last row: it stopped seeing good or bad news in plain facts.
 
 #### How the accuracy was improved, step by step
 
-1. **Measure first.** 72.5% was only about 7 points better than always answering "neutral".
-2. **Study the mistakes.** 58% were neutral posts called positive or negative. It also missed trading phrases such as
+1. **Measure first.** 72.0% was only about 6 points better than always answering "neutral".
+2. **Study the mistakes.** 59% were neutral posts called positive or negative. It also missed trading phrases such as
    "go long". Some labels are debatable too: people had marked "BlackRock slashes stake" as neutral.
 3. **Find the cause.** FinBERT learned from formal news sentences. These posts are short, with tickers and links, and their
    labels follow a slightly different idea of "neutral". Text that differs from the training text is called
    **domain shift**.
 4. **Check for leakage.** 53 test posts were also in the training file. Training on them would be like seeing the exam
    questions first. I removed them, repeats, and any post starting with the same six words as a test post: 9,543
-   posts became 9,240.
+   posts became 9,240. This first check missed about 60 copies that had a ticker in front, so those are left out of the test instead.
 5. **Split again.** 8,320 posts to train on and 920 held back for choosing the best version. Posts that start alike
    stay on the same side.
-6. **First try, FinBERT's top 4 layers: 86.3%.** Its best held-back score was 86.6% in round 3. More rounds made it worse, so
+6. **First try, FinBERT's top 4 layers: 86.4%.** Its best held-back score was 86.6% in round 3. More rounds made it worse, so
    more of the same training wouldn't help.
 7. **Second try, a stronger base model.** The method is **partial fine-tuning** (section 3.14 has every setting). RoBERTa's lower 6 layers stayed frozen. The top 6 and a new classifier were
    trained: about 43 million of 125 million weights. Settings: cross-entropy loss, AdamW, a learning rate of 0.00003 (0.0001
@@ -1870,7 +1896,7 @@ Most of the gain is in the last row: it stopped seeing good or bad news in plain
 
    After round 2 the loss kept falling but the score on unseen posts dropped. That's **overfitting**: it was memorising.
 
-9. **Test once on the 2,388 posts:** 89.6%. The held-back 92.0% is a little higher, which is normal: the round was picked
+9. **Test on posts it has not seen:** 89.3% on 2,194 posts. The held-back 92.0% is a little higher, which is normal: the round was picked
    because it did well on those 920 posts. The test score is the one to quote.
 10. **Store only what changed:** one 86 MB file in half precision, instead of the whole 500 MB model. GitHub's limit is 100 MB.
     Tested again through the app's own code: the same 2,388 answers.
@@ -1994,9 +2020,9 @@ BART and the tone model needed about 2.9 GB. The host allows about 2.7 GB.
 
 | Step | Accuracy | What it cost |
 |---|---|---|
-| Ready-made FinBERT | 72.5% | Nothing |
-| Fine-tune FinBERT's top 4 layers | 86.3% | About 20 minutes of training |
-| **Fine-tune RoBERTa's top 6 layers** | **89.6%** | About 90 minutes of training |
+| Ready-made FinBERT | 72.0% | Nothing |
+| Fine-tune FinBERT's top 4 layers | 86.4% | About 20 minutes of training |
+| **Fine-tune RoBERTa's top 6 layers** | **89.3%** | About 90 minutes of training |
 
 **Chosen:** RoBERTa. It was also the only one of the three with a licence that allows any use. **The cost:** an 86 MB file in the
 project that must match one exact version of RoBERTa.
@@ -2149,11 +2175,12 @@ time, and a full rehearsal inside the host's limits. *Lesson:* limits can be tes
 **5. The news source wasn't allowed online.** NewsAPI's free plan forbids public apps. *Done:* rewrote the fetching around RSS
 and GDELT, which need no key. *Lesson:* read the terms before building on a service.
 
-**6. The tone model scored only 72.5%.** *Done:* studied the mistakes, found that short posts differ from the formal
+**6. The tone model scored only 72.0%.** *Done:* studied the mistakes, found that short posts differ from the formal
 sentences FinBERT had learned, and fine-tuned. *Lesson:* look at the errors before changing anything.
 
 **7. Some exam questions were in the study material.** 53 test posts were also in the training file. *Done:* removed them
-and their near-copies before training. *Lesson:* check for leakage first, because it makes a bad model look good.
+and their near-copies before training. A later code review found about 60 more, hidden by a ticker in front, so the test now leaves out every
+post that starts like a training post. *Lesson:* check for leakage first, because it makes a bad model look good, and then test the check.
 
 **8. Training without a graphics card.** *Done:* froze the lower layers and ran them once per post, then grouped posts of similar
 length. RoBERTa's training took about 90 minutes. *Lesson:* a smart setup can replace expensive hardware.
@@ -2253,6 +2280,27 @@ project.
     requests when I checked. **Cause:** a refused search and an empty search both came back as an empty list. **Fix:** a refusal is now a separate
     result (`SearchBusy`), and the page says that the search is busy. It also warns when only some sources answered. **Lesson:** "I couldn't
     check" and "I checked and found nothing" are different answers.
+
+20. **My own leakage check had a hole.** A full code review compared the training and test posts again and found copies that my first
+    check had missed. **Cause:** the check compared the first six words, but kept tickers. "$TAP - Barclays cools on Molson Coors" and the same
+    headline without "$TAP" didn't match. About 60 test posts had a copy in the training data. **Fix:** tickers are now ignored, and any
+    test post that starts like **any** post in the training file is left out: 194 of 2,388. **Result:** 89.6% became 89.3%, and it was corrected in every document.
+    **Lesson:** a check needs its own test, with an example that it should catch.
+
+21. **Two visitors at the same moment could crash the page.** One line removed a module and the next imported it again. If another
+    visitor's run came in between, it was missing: 15 errors in 900 tries. **Fix:** `importlib.reload`, which never takes it away. **Checked:** no
+    errors in 900 tries.
+
+22. **A 6-second limit that wasn't one.** A page that sent a little data at a time took 14 seconds in my test, and could have taken much longer. As only one
+    briefing is built at a time, everybody would have waited. **Cause:** the timeout in `requests` limits each wait, not the total.
+    **Fix:** a limit on the whole download, in time and size, tested against a small web site that never stops sending.
+
+23. **"Inflation" found nothing.** The rule from story 13 also blocked sectors: phones start a word with a capital, and
+    articles write "inflation". **Fix:** ordinary words are matched in any case. **Lesson:** a fix can cause the next bug, so test the normal case as well.
+
+**What the code review was for.** Stories 20 to 23 came from one review of the whole code base, along with 16 smaller points. Among them: a
+briefing with no title that stayed on the page after a failed search, an API key that could appear in an error message, and "$2.5
+million" turning into "$2.5 billion" without a warning. All were fixed. Most have an automated test.
 
 A good way to tell any of these: **symptom → investigation → root cause → fix →
 how you prevented it coming back (a test)**.
@@ -2364,7 +2412,9 @@ Caveats to say out loud:
 
 - No reference summaries for live news, so the app's ROUGE is only a sanity check. The
   reference-based benchmark uses 63 CNN/DailyMail articles, not live news.
-- BART can still hallucinate; the figure and currency checks don't catch wrong names or claims.
+- BART can still hallucinate; the figure, size and currency checks don't catch wrong names or claims.
+- The model in the app was trained before the leakage check was corrected. The test posts it could have seen are left out of the
+  score, but its held-back score (92.0%) still includes a few copies.
 - Scraping fails on paywalled or JavaScript-heavy sites; then only the short feed
   summary is available.
 - Company searches cover only the last few days, and a quiet company may have no results.
@@ -2430,7 +2480,7 @@ streamlit run app.py          # web app at http://localhost:8501
 python main.py --mock         # CLI with sample data
 python main.py --topic Nvidia # CLI, one company
 pip install -r requirements-dev.txt
-pytest                        # 81 tests
+pytest                        # 101 tests
 python benchmark.py           # reference-based ROUGE
 python benchmark_tone.py      # tone accuracy against human labels
 python train_tone.py          # fine-tune RoBERTa again (about 90 minutes)
@@ -2485,8 +2535,8 @@ classification. I fine-tuned RoBERTa's top layers myself, and I control truncati
 outputs are combined.
 
 **Q: Did you train anything yourself?**
-Yes. I fine-tuned the top 6 of RoBERTa's 12 layers and a new classifier on 8,320 labelled finance posts. It scores 89.6% on
-2,388 posts it had never seen, against 72.5% for the ready-made FinBERT I started with. BART is used as published, because
+Yes. I fine-tuned the top 6 of RoBERTa's 12 layers and a new classifier on 8,320 labelled finance posts. It scores 89.3% on
+2,194 posts it had never seen, against 72.0% for the ready-made FinBERT I started with. BART is used as published, because
 training a summariser needs hundreds of thousands of examples and a lot of GPU time.
 
 **Q: Does it predict stock prices or give advice?**
@@ -2509,8 +2559,8 @@ seq2seq model is a one-line change, and comparing them with `benchmark.py` would
 a good extension.
 
 **Q: Why RoBERTa and not FinBERT?**
-I started with FinBERT because it's made for finance. Ready to use, it got 72.5%, and fine-tuned, 86.3%. RoBERTa, trained on
-the same posts, got 89.6%. It learned from about ten times more text than BERT, which FinBERT is built on. It also has an MIT
+I started with FinBERT because it's made for finance. Ready to use, it got 72.0%, and fine-tuned, 86.4%. RoBERTa, trained on
+the same posts, got 89.3%. It learned from about ten times more text than BERT, which FinBERT is built on. It also has an MIT
 licence, while FinBERT is non-commercial.
 
 **Q: Why not a larger model, such as RoBERTa-large?**
@@ -2668,21 +2718,22 @@ Whole-word keyword lists for 7 sectors. A sector is only described as upbeat or 
 if it has at least 2 articles and its mean score is at least ±0.2.
 
 **Q: How accurate is your sentiment model?**
-89.6% on 2,388 finance posts labelled by people, with a macro F1 of 0.865. The ready-made FinBERT got 72.5% and 0.668, and
-always answering "neutral" gets 65.6%. It swaps good and bad in 0.8% of posts.
+89.3% on 2,194 finance posts labelled by people, with a macro F1 of 0.861. The ready-made FinBERT got 72.0% and 0.661, and
+always answering "neutral" gets 66.1%. It swaps good and bad in 0.7% of posts.
 
 **Q: How did you improve it?**
-In two steps. I looked at the mistakes first: 58% were neutral posts called positive or negative, because FinBERT had learned
-from formal sentences, not short posts. Fine-tuning its top layers on such posts gave 86.3%. More training only made it
-memorise, so I changed the base model to RoBERTa and trained it on the same posts, which gave 89.6%.
+In two steps. I looked at the mistakes first: 59% were neutral posts called positive or negative, because FinBERT had learned
+from formal sentences, not short posts. Fine-tuning its top layers on such posts gave 86.4%. More training only made it
+memorise, so I changed the base model to RoBERTa and trained it on the same posts, which gave 89.3%.
 
 **Q: How do you know the improvement is real?**
-Three things. I removed training posts that also appeared in the test set. I chose the best round on separate held-back
-posts, not on the test. And a paired bootstrap puts the total gain between 15.2 and 18.9 points.
+Three things. I left out test posts that resemble a training post. I chose the best round on separate held-back
+posts, not on the test. And a paired bootstrap puts the total gain between 15.2 and 19.4 points.
 
 **Q: What is data leakage, and did you have any?**
-It's when test examples slip into training, so the score looks better than it is. 53 of the 2,388 test posts were
-in the training file. I compared cleaned-up text to find them and removed near-copies as well.
+It's when test examples slip into training, so the score looks better than it is. And yes, I had some. 53 of the 2,388 test posts were
+in the training file, and I removed them before training. A later review found about 60 more, where one copy had a ticker in front. I fixed the
+check and left 194 lookalikes out of the test. Accuracy went from 89.6% to 89.3%, so I corrected the figure everywhere.
 
 **Q: Why train only the top layers?**
 The lower ones already understand English. Freezing them lowers the risk of overfitting and forgetting, and lets the
@@ -2692,10 +2743,10 @@ training run on a laptop: their output is computed once and reused.
 After it, training loss still fell but the held-back score dropped from 0.892 to 0.870. That's overfitting.
 
 **Q: Why is the test score lower than the held-back score?**
-92.0% was the best of five rounds on 920 posts, so it's slightly lucky by design. The 2,388 test posts played no part in that
-choice, so 89.6% is the honest number.
+92.0% was the best of five rounds on 920 posts, so it's slightly lucky by design. The test posts played no part in that
+choice, so 89.3% is the honest number.
 
-**Q: Is it 89.6% accurate on news articles?**
+**Q: Is it 89.3% accurate on news articles?**
 I can't claim that. The test uses short posts, and the app averages several sentences of an article. To measure it I'd
 hand-label 100 to 200 whole articles. That's my next step.
 
@@ -2744,7 +2795,7 @@ documents the format. Earlier the key was in the code; I removed it and the key
 should be rotated.
 
 **Q: How did you test it?**
-81 pytest tests covering filtering edge cases (including regression tests for real
+101 pytest tests covering filtering edge cases (including regression tests for real
 bugs), news fetching, aggregation, evaluation, the web page and an end-to-end pipeline run
 with the models stubbed via monkeypatch. Plus full runs on real models with sample and live data.
 
@@ -2839,7 +2890,7 @@ I report the range and not only the average.
 ### Fine-tuning in depth
 
 **Q: Is RoBERTa better than FinBERT, then?**
-In my two runs it scored 3.3 points higher, and the bootstrap says that isn't luck in the test posts. But the runs weren't identical: 6 layers and 5 rounds for RoBERTa, 4 and 4
+In my two runs it scored 2.9 points higher, and the bootstrap says that isn't luck in the test posts. But the runs weren't identical: 6 layers and 5 rounds for RoBERTa, 4 and 4
 for FinBERT. So I'd say my RoBERTa setup beat my FinBERT setup, not that RoBERTa is always better.
 
 **Q: Which fine-tuning method did you use?**
@@ -2876,7 +2927,7 @@ stops one unusual batch from causing a huge change. Residual connections and lay
 
 **Q: Your classes are unbalanced. What did you do about it?**
 About 65% of the posts are neutral. I didn't weight the classes. I reported macro F1 as well as accuracy, picked the best round by macro F1, and checked each
-label separately. Class weights would be a fair next experiment, since recall is lowest for the negative class at 0.816.
+label separately. Class weights would be a fair next experiment, since recall is lowest for the negative class at 0.803.
 
 **Q: Did you tune the hyperparameters?**
 No systematic search. I made two attempts, FinBERT and then RoBERTa, with common starting values. The second also trained more layers and used a separate rate for the head. I'd be careful to tune only on the held-back
@@ -3087,20 +3138,20 @@ neutral `#8E9490`. The green and red pass a colour-blindness check.
 > Live: stockn.streamlit.app | Code: github.com/shaeve/stock-summarizer
 >
 > - Built and deployed an end-to-end NLP pipeline that turns live market news into a one-page briefing: concurrent scraping, rule-based filtering, near-duplicate removal, BART abstractive summarisation and RoBERTa sentiment analysis.
-> - Fine-tuned RoBERTa on 8,320 labelled finance posts by partial fine-tuning (6 of 12 encoder layers frozen, discriminative learning rates, AdamW with warm-up), raising accuracy from 72.5% (ready-made FinBERT) to 89.6% and macro F1 from 0.668 to 0.865 on 2,388 unseen posts.
-> - Prevented train/test leakage with duplicate removal and a grouped split, and confirmed the gain with a paired bootstrap (95% interval: 15.2 to 18.9 points).
+> - Fine-tuned RoBERTa on 8,320 labelled finance posts by partial fine-tuning (6 of 12 encoder layers frozen, discriminative learning rates, AdamW with warm-up), raising accuracy from 72.0% (ready-made FinBERT) to 89.3% and macro F1 from 0.661 to 0.861 on 2,194 unseen posts.
+> - Found and removed train/test leakage by excluding 194 test posts that resembled training data, and confirmed the gain with a paired bootstrap (95% interval: 15.2 to 19.4 points).
 > - Benchmarked BART against a Lead-3 baseline on 63 finance-related CNN/DailyMail articles: ROUGE-1/2/L of 0.442/0.237/0.330 vs 0.405/0.201/0.269.
 > - Cut BART's memory from 2.3 GB to 0.7 GB with post-training INT8 quantisation and no measurable ROUGE loss, fitting both models on a free 2.7 GB host.
-> - Added hallucination checks for figures and currencies, backed by 80+ automated tests; the currency check caught all 42 injected errors with no false alarms on 177 summaries.
+> - Added hallucination checks for figures and currencies, backed by 100+ automated tests; the currency check caught all 42 injected errors with no false alarms on 177 summaries.
 
 **Short version (three lines):**
 
 > - Built and deployed StockN, a live NLP app that summarises market news with BART and scores its tone with a fine-tuned RoBERTa.
-> - Raised tone accuracy from 72.5% to 89.6% (macro F1 0.668 to 0.865) with partial fine-tuning on 8,320 finance posts, tested on 2,388 unseen posts.
+> - Raised tone accuracy from 72.0% to 89.3% (macro F1 0.661 to 0.861) with partial fine-tuning on 8,320 finance posts, tested on 2,194 unseen posts.
 > - Cut BART's memory by about 70% with INT8 quantisation, and added automatic hallucination checks for figures and currencies.
 
 **Don't claim** that you trained the models from scratch (you fine-tuned RoBERTa's top layers), that it predicts prices, that
-the app's article scores are 89.6% accurate (that figure is for short posts), or that the ROUGE scores are for live news.
+the app's article scores are 89.3% accurate (that figure is for short posts), or that the ROUGE scores are for live news.
 
 ### 17.1 Every resume bullet explained
 
@@ -3149,10 +3200,10 @@ The feed's short description is used if it's long enough. If one source fails, o
 #### Bullet 2: the fine-tuning
 
 > Fine-tuned RoBERTa on 8,320 labelled finance posts by partial fine-tuning (6 of 12 encoder layers frozen, discriminative learning rates, AdamW with
-> warm-up), raising accuracy from 72.5% (ready-made FinBERT) to 89.6% and macro F1 from 0.668 to 0.865 on 2,388 unseen posts.
+> warm-up), raising accuracy from 72.0% (ready-made FinBERT) to 89.3% and macro F1 from 0.661 to 0.861 on 2,194 unseen posts.
 
-**Say it:** "The ready-made finance model got 72.5% on short finance posts. I looked at its mistakes, and most were neutral posts it called good or bad. So I trained the
-top half of RoBERTa on labelled posts of that kind and kept the bottom half fixed. Accuracy went up to 89.6% on posts it had never seen."
+**Say it:** "The ready-made finance model got 72.0% on short finance posts. I looked at its mistakes, and most were neutral posts it called good or bad. So I trained the
+top half of RoBERTa on labelled posts of that kind and kept the bottom half fixed. Accuracy went up to 89.3% on posts it had never seen."
 
 | Words in the bullet | What they mean here |
 |---|---|
@@ -3162,12 +3213,12 @@ top half of RoBERTa on labelled posts of that kind and kept the bottom half fixe
 | **Discriminative learning rates** | 0.00003 for the existing layers and 0.0001 for the new classifier |
 | **AdamW** | The method that updates the weights, with weight decay kept separate |
 | **Warm-up** | The learning rate starts near zero and rises over the first 130 of 1,300 steps |
-| **Accuracy** | Share of posts labelled correctly: 2,140 of 2,388 |
+| **Accuracy** | Share of posts labelled correctly: 1,960 of 2,194 |
 | **Macro F1** | The F1 of each label, averaged equally, so the small classes matter as much as neutral |
 
 **Q: Is the comparison fair? FinBERT never saw this kind of text.**
-Good point, and it's why I say "ready-made". FinBERT learned from formal news, and the test is short posts. When I fine-tuned FinBERT on the same posts, it reached 86.3%. So most of the gain, 13.8 points,
-came with training on the right kind of text, and the last 3.3 with the RoBERTa setup.
+Good point, and it's why I say "ready-made". FinBERT learned from formal news, and the test is short posts. When I fine-tuned FinBERT on the same posts, it reached 86.4%. So most of the gain, 14.4 points,
+came with training on the right kind of text, and the last 2.9 with the RoBERTa setup.
 
 **Q: Why freeze the lower layers?**
 They hold general knowledge of language, which I want to keep. Freezing also means their output can be computed once and reused in every round, so I could train on a laptop in about 90 minutes.
@@ -3176,51 +3227,59 @@ They hold general knowledge of language, which I want to keep. Freezing also mea
 They are common starting values for models of this size, limited by what a laptop could do. I didn't run a full search, so better values may exist.
 
 **Q: Where did the data come from?**
-A public, MIT-licensed set of finance posts from Twitter, `zeroshot/twitter-financial-news-sentiment`. I trained on its training file and tested on its separate validation file.
+A public, MIT-licensed set of finance posts from Twitter, `zeroshot/twitter-financial-news-sentiment`. I trained on its training file and tested on its separate validation file, without the posts that resemble training posts.
 
 **Q: Why report macro F1 as well as accuracy?**
-About 66% of the test posts are neutral, so always answering "neutral" scores 65.6% accuracy. Its macro F1 would be only about 0.26, which exposes the trick.
+About 66% of the test posts are neutral, so always answering "neutral" scores 66.1% accuracy. Its macro F1 would be only about 0.27, which exposes the trick.
 
-**Q: Does 89.6% apply to your live app?**
+**Q: Does 89.3% apply to your live app?**
 Not directly. It's for short posts. The app averages several sentences from a news article, and I don't have labelled articles to measure that. It's the first thing I'd add.
 
 **Q: How did you know when to stop?**
 I ran five rounds and kept the second, which had the best macro F1 on 920 held-back posts. After that, training loss kept falling but the held-back score dropped, which is overfitting.
 
 **Q: What does it still get wrong?**
-It made 248 mistakes. In 127, a good or bad post was called neutral. In 102, a neutral post was called good or bad. Only 19 confused good with bad, the most serious kind.
+It made 234 mistakes. In 123, a good or bad post was called neutral. In 96, a neutral post was called good or bad. Only 15 confused good with bad, the most serious kind.
 
 #### Bullet 3: leakage and the bootstrap
 
-> Prevented train/test leakage with duplicate removal and a grouped split, and confirmed the gain with a paired bootstrap (95% interval: 15.2 to 18.9 points).
+> Found and removed train/test leakage by excluding 194 test posts that resembled training data, and confirmed the gain with a paired bootstrap (95% interval: 15.2 to 19.4 points).
 
-**Say it:** "I checked that the test was honest. Some test posts were also in the training file, so I removed them and anything that began the same way. Then I checked that the
+**Say it:** "I checked that the test was honest. Some test posts were also in the training file. I removed the ones I found, and when a review showed that my check had missed some, I fixed it and left out every test post that began like a training post. Then I checked that the
 improvement wasn't just luck in which posts were picked."
 
 | Words in the bullet | What they mean here |
 |---|---|
 | **Leakage** | Test examples slipping into training, which makes a score look better than it is |
-| **Duplicate removal** | Repeats, 53 leaked posts and near-copies were removed: 9,543 became 9,240 |
-| **Grouped split** | Posts with the same first six words all go to training, or all to the held-back set |
+| **Excluding 194 test posts** | They start with the same six words as a post in the training file, so the test uses 2,194 of 2,388 posts |
+| **Resembled** | Compared after removing links, tickers and punctuation. Before training, 53 exact copies, repeats and near-copies had been removed too: 9,543 posts became 9,240 |
 | **Paired** | Both models are compared on the same posts |
 | **Bootstrap** | Redrawing the test posts at random many times, to see how much the result moves |
-| **95% interval** | The middle 95% of those results: a gain between 15.2 and 18.9 points |
+| **95% interval** | The middle 95% of those results: a gain between 15.2 and 19.4 points |
 
 **Q: How did you find the leak?**
 I put both files in the same plain form (no links, lower case, words only) and looked for matches. 53 test posts were in the training file too.
+A later review compared them again and found about 60 more, where one copy had a ticker such as `$TAP` in front.
+
+**Q: Did the leak change your result?**
+Barely. It was 89.6% on all 2,388 posts and is 89.3% on the 2,194 clean ones. I corrected it because the test should be beyond doubt, not because the score needed it.
+
+**Q: Why not train again without those posts?**
+Leaving them out of the test already makes the score honest, and it doesn't change the model that is live. The training code is fixed, so the next run will use the
+cleaner split: 8,165 posts to train on and 903 held back.
 
 **Q: Why the first six words?**
 Many posts are templates with a different ending or link. Matching the start catches those, which an exact match would miss. The cost is that a few harmless posts were removed too.
 
 **Q: Explain the bootstrap simply.**
-Imagine writing each of the 2,388 results on a card. Draw 2,388 cards, putting each one back after drawing it, and work out the gain. Do it 2,000 times and look at the middle 95% of the answers.
+Imagine writing each of the 2,194 results on a card. Draw 2,194 cards, putting each one back after drawing it, and work out the gain. Do it 2,000 times and look at the middle 95% of the answers.
 If that range doesn't include zero, luck in choosing the posts doesn't explain the gain.
 
 **Q: What does the interval not cover?**
 Luck in training, because I used one random seed, and other kinds of text, because every post comes from the same source.
 
-**Q: Which gain is 15.2 to 18.9?**
-From the ready-made FinBERT to the final RoBERTa: 17.1 points. It fixed 514 mistakes and made 106 new ones.
+**Q: Which gain is 15.2 to 19.4?**
+From the ready-made FinBERT to the final RoBERTa: 17.3 points. It fixed 484 mistakes and made 104 new ones.
 
 #### Bullet 4: the summary benchmark
 
@@ -3290,7 +3349,7 @@ bug in how it handled updates, explained in the last part of this section.
 
 #### Bullet 6: the checks and tests
 
-> Added hallucination checks for figures and currencies, backed by 80+ automated tests; the currency check caught all 42 injected errors with no false alarms on 177 summaries.
+> Added hallucination checks for figures and currencies, backed by 100+ automated tests; the currency check caught all 42 injected errors with no false alarms on 177 summaries.
 
 **Say it:** "A summary that invents a number is dangerous in finance. So every figure is compared with the article. Once, the live app changed dollars to pounds and my first check missed it, so I added a second one and tested it by
 swapping currencies on purpose."
@@ -3306,7 +3365,7 @@ swapping currencies on purpose."
 A figure that isn't in the article gets a warning next to the summary. With a wrong currency, the summary isn't used and the article's first two sentences are shown.
 
 **Q: Why treat them differently?**
-An unmatched figure can be harmless, such as "2.5 million" written as "2,500,000". A currency that differs from the article for the same number is almost always a real mistake.
+A figure check can be wrong about harmless differences, such as "2.5 million" written as "2,500,000". A currency that differs from the article for the same number is almost always a real mistake.
 
 **Q: What can these checks miss?**
 A real number attached to the wrong thing, a wrong name, or "rose" instead of "fell". An inference model that compares each claim with the article would be the next step.
@@ -3314,8 +3373,8 @@ A real number attached to the wrong thing, a wrong name, or "rose" instead of "f
 **Q: Does catching 42 of 42 mean it's perfect?**
 No. Those were simple swaps that I made. It shows the check works on the kind of mistake it was built for.
 
-**Q: What do the 81 tests cover?**
-Cleaning, filtering, fetching, tone rules, the checks, training helpers, the page itself, and the whole pipeline. The AI models are replaced by simple stand-ins, so the tests take seconds and always give the same result.
+**Q: What do the 101 tests cover?**
+Cleaning, filtering, fetching, tone rules, the checks, training helpers, the page itself, and the whole pipeline. The AI models are replaced by simple stand-ins, so the tests are quick and always give the same result.
 
 #### Questions about the whole project
 
@@ -3366,11 +3425,11 @@ flowchart TD
 | **3. Benchmark** | "It looks good" isn't evidence | 63 articles with human summaries, compared with Lead-3, with bootstrap ranges | BART ahead on all three scores |
 | **4. Deploy** | A project nobody can open is easy to ignore | 8-bit BART, RSS and GDELT, a Linux rehearsal, Streamlit Cloud | Live and free |
 | **5. Redesign** | It looked like every other demo and didn't say how it helps | The StockN page, tone chart, **Before you decide**, a visitor guide | A briefing with a purpose |
-| **6. Fine-tune** | 72.5% was too low | Leakage check, FinBERT training, then RoBERTa | 86.3%, then 89.6% |
-| **7. Live checks** | Real use shows what tests don't | A reload fix, freed memory, a currency check | 81 tests, and an app that survives updates |
+| **6. Fine-tune** | 72.0% was too low | Leakage check, FinBERT training, then RoBERTa | 86.4%, then 89.3% |
+| **7. Live checks** | Real use shows what tests don't | A reload fix, freed memory, a currency check | 101 tests, and an app that survives updates |
 
 **Why this order?** Each stage needed the one before it. Without tests, the rebuild could have broken things unnoticed. Without the
-benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone test, nobody would have seen the 72.5%.
+benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone test, nobody would have seen the 72.0%.
 
 ### 18.2 The project before and after
 
@@ -3379,11 +3438,11 @@ benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone
 | News | NewsAPI, needs a key | RSS and GDELT, no key |
 | Filter | Looked for letters inside words | Whole words, six kinds of check, repeats removed |
 | BART | Full size, 2.3 GB | 8-bit, 0.7 GB |
-| Tone model | Ready-made FinBERT, 72.5% | RoBERTa trained for this project, 89.6% |
+| Tone model | Ready-made FinBERT, 72.0% | RoBERTa trained for this project, 89.3% |
 | Mood | Counted labels | Average of confidence-weighted scores, with a "mixed" rule |
 | Summary checks | ROUGE against the article | Also figures, currencies, and a human-written benchmark |
 | Where it runs | One laptop | Online for anyone, or on a laptop |
-| Tests | None | 81 |
+| Tests | None | 101 |
 
 ### 18.3 What changed since the earlier guide
 
@@ -3407,9 +3466,10 @@ benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone
 - What is and isn't checked about the articles, and what hasn't been measured (sections 7.8 and 7.9).
 - Five more bug stories (section 9) and more interview questions (section 13).
 - Resume lines and a demo script (section 17).
-- **A tone model trained for this project**: 72.5% to 86.3% (FinBERT) to 89.6% (RoBERTa), with the full story in section 7.6.
+- **A tone model trained for this project**: 72.0% to 86.4% (FinBERT) to 89.3% (RoBERTa), with the full story in section 7.6.
 - A check for wrong currencies in summaries (sections 7.3 and 9).
-- 81 automated tests.
+- A code review with 20 findings, all fixed, including a corrected accuracy (section 9.2, stories 20 to 23).
+- 101 automated tests.
 - **This edition:** architecture diagrams and a table of every component (section 4), strengths, weaknesses and alternatives
   of each model (section 3.13), the other options behind each big decision (section 8), the challenges (section 9.1), risks
   (section 11.4), the project's story (this section), the exact fine-tuning method (section 3.14) every method with its proper
@@ -3422,7 +3482,7 @@ benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone
 | May 2026 | First version |
 | 3 December 2026 | Rebuilt pipeline, tests and the first guide |
 | 25 December 2026 | Benchmark, 8-bit model, new news sources, live deployment, redesign as StockN, fine-tuned FinBERT |
-| 26 December 2026 | Fine-tuned RoBERTa replaces FinBERT, currency check, memory fix, and this extended guide |
+| 26 December 2026 | Fine-tuned RoBERTa replaces FinBERT, currency check, memory fix, a review of the whole code with 20 fixes, and this extended guide |
 ---
 
 ## 19. Every method used, with its proper name
@@ -3498,11 +3558,11 @@ an interviewer would use, and where to find it.
 |---|---|---|
 | Compares BART with human-written summaries | **Reference-based evaluation** with ROUGE-1, ROUGE-2 and ROUGE-L (F1, with stemming) | `benchmark.py` |
 | Compares BART with the first three sentences | An **extractive baseline** (Lead-3) | `benchmark.py` |
-| Compares tone with "always neutral" | A **majority-class baseline** (65.6%) | `benchmark_tone.py` |
+| Compares tone with "always neutral" | A **majority-class baseline** (66.1%) | `benchmark_tone.py` |
 | Counts correct labels, and per label | **Accuracy, precision, recall, F1, macro F1, confusion matrix** | `benchmark_tone.py` |
 | Gives a range around each result | **Percentile bootstrap, 95% confidence interval** (5,000 resamples for ROUGE, 2,000 for accuracy) | `bootstrap_range`, `accuracy_range` |
 | Compares two systems on the same items | A **paired** bootstrap | `compare` |
-| Removes test posts from the training data | **Data leakage prevention** (decontamination) | `clean_split` |
+| Keeps training and test posts apart | **Data leakage prevention** (decontamination) | `clean_split`, `unseen` |
 | Checks how often it is right when very sure | **Accuracy at a confidence threshold**. A full **calibration** study wasn't done | `benchmark_tone.py` |
 | Looks at which mistakes it makes | **Error analysis**, which revealed **domain shift** | section 7.6 |
 | Finds figures that aren't in the article | A **rule-based faithfulness check** (hallucination detection) | `evaluation.py` |
@@ -3526,6 +3586,7 @@ an interviewer would use, and where to find it.
 | Converts BART in a separate program | **Process isolation**, to give memory back | `converted_model_path` |
 | Loads new code without a restart | **Hot reloading**, by clearing the module cache | `refresh.py` |
 | Shows web text without running it | **Output escaping**, which prevents **cross-site scripting (XSS)** | `ui.py` |
+| Gives up on a page after 15 seconds or 3 MB | A **deadline** and a **size limit**, which protect against slow or endless answers | `_download` |
 | Accepts only http and https links | An **allow-list** | `safe_url` |
 | Fixes the exact RoBERTa version and limits package versions | **Version pinning**, for **reproducibility** | `config.py`, `requirements.txt` |
 | Keeps settings and keys out of the code | **Environment-based configuration** and **secret management** | `config.py` |
@@ -3536,6 +3597,7 @@ an interviewer would use, and where to find it.
 | What it does | Proper term |
 |---|---|
 | Tests one function at a time | **Unit tests** |
+| Downloads from a small web site started by the test | An **integration test** with a local **test server** |
 | Runs the whole pipeline with fake models | An **end-to-end test** with **stubs** (`monkeypatch`) |
 | Runs one test on many examples | **Parametrised tests** |
 | Adds a test for each bug found | **Regression tests** |
@@ -3578,14 +3640,14 @@ In the order I'd try them, most useful first:
 | **2. Look at the labels in the current data** | Some are debatable, such as "slashes stake" marked neutral. **Label noise** limits any model | Relabel a sample of the mistakes and count how many were really mistakes |
 | **3. Train on news sentences too**, such as Financial PhraseBank | Closes the gap between posts and news (**domain shift**) | Accuracy on the new article set |
 | **4. Fix known weak spots** with extra examples of inflation, losses and debt | The model is unsure when a rising number is bad | A small **challenge set** with only these cases |
-| **5. Handle class imbalance** with class weights or **focal loss** | Negative recall is the lowest, at 0.816 | Recall and macro F1 for each class |
+| **5. Handle class imbalance** with class weights or **focal loss** | Negative recall is the lowest, at 0.803 | Recall and macro F1 for each class |
 | **6. Tune the settings** (learning rate, layers trained, rounds), with several seeds | Only common starting values were used | Held-back macro F1, average and spread over seeds |
 | **7. Try stronger or finance-trained models**: DeBERTa-v3, RoBERTa-large, full fine-tuning, LoRA | More capacity | The same test, with a paired bootstrap |
 | **8. Combine models** (an **ensemble**), then teach one small model to copy it (**knowledge distillation**) | Often adds accuracy, and distillation keeps it fast | Accuracy against time and memory |
 | **9. Calibrate the confidence** (**temperature scaling**) | Scores are often too close to +1 or -1 | **Expected calibration error**, reliability chart |
 | **10. Score each company separately** (**aspect-based sentiment**) | "Apple fell while Microsoft rose" gets one mixed score today | A test set labelled for each company |
 
-**How much better could it get?** I wouldn't promise a number. At 89.6%, some of the remaining mistakes are probably label disagreements, so the realistic goal is
+**How much better could it get?** I wouldn't promise a number. At 89.3%, some of the remaining mistakes are probably label disagreements, so the realistic goal is
 better results on **news articles**, not a slightly higher score on posts.
 
 ### 20.2 Making the summaries better

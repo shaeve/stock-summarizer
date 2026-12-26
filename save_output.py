@@ -15,11 +15,8 @@ def _output_dir() -> str:
     for folder in (config.OUTPUT_DIR, os.path.join(tempfile.gettempdir(), "stock_outputs")):
         try:
             os.makedirs(folder, exist_ok=True)
-            probe = os.path.join(folder, ".write_test")
-            with open(probe, "w") as f:
-                f.write("ok")
-            os.remove(probe)
-            return folder
+            with tempfile.TemporaryFile(dir=folder):  # its own name each time, so visitors don't collide
+                return folder
         except OSError:
             continue
     return ""

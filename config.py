@@ -32,7 +32,9 @@ DEFAULT_NUM_ARTICLES = int(os.getenv("NUM_ARTICLES", "30"))
 # Stories summarised per report. BART is the slow step, so this sets the run time.
 MAX_STORIES = int(os.getenv("MAX_STORIES", "12"))
 MAX_AGE_DAYS = 4  # RSS stories older than this are ignored (covers long weekends)
-SCRAPE_TIMEOUT_S = 6
+SCRAPE_TIMEOUT_S = 6    # longest wait for a site to send something
+SCRAPE_DEADLINE_S = 15  # longest time for a whole page
+MAX_PAGE_BYTES = 3_000_000
 SCRAPE_WORKERS = 8
 
 # Text limits. BART reads at most 1024 tokens (about 700 words), so keeping

@@ -1,9 +1,10 @@
 # benchmark_tone.py
 """How often does the model get the tone right?
 
-Compares its label with a human label on 2,388 short finance posts, the validation
-split of zeroshot/twitter-financial-news-sentiment (MIT licence). train_tone.py never
-trains on these posts or on near-copies of them.
+Compares its label with a human label on 2,194 short finance posts, from the validation
+split of zeroshot/twitter-financial-news-sentiment (MIT licence). That split has 2,388
+posts. The other 194 start like a post in the training file, so a model could have
+seen them before, and they are left out.
 
 It scores one short text at a time, so it tests the model, not the app's
 whole-article score (several sentences averaged, headline counted twice).
@@ -17,18 +18,41 @@ SENTIMENT_MODEL first, e.g. to ProsusAI/finbert. Results go to outputs/benchmark
 import json
 import os
 import random
+import re
 
 import config
 
-DATASET, FILE = "zeroshot/twitter-financial-news-sentiment", "sent_valid.csv"
+DATASET = "zeroshot/twitter-financial-news-sentiment"
+FILE, TRAINING_FILE = "sent_valid.csv", "sent_train.csv"
 LABELS = config.TONE_LABELS  # the dataset's 0 (bearish), 1 (bullish), 2 (neutral)
 
 
-def load_samples():
+def normalise(text: str) -> str:
+    """Lower case, without links, $TICKERS or punctuation, so that copies of a post compare equal."""
+    return re.sub(r"[^a-z0-9%.]+", " ", re.sub(r"https?://\S+|\$[a-z][\w.]*", "", text.lower())).strip(" .")
+
+
+def start_of(text: str, words: int = 6) -> str:
+    """The first words of a post. Two posts that start the same way count as copies."""
+    return " ".join(normalise(text).split()[:words])
+
+
+def unseen(texts: list, labels: list, training_texts: list) -> tuple:
+    """(texts, labels) without the posts that start like any training post."""
+    known = {start_of(t) for t in training_texts}
+    kept = [(t, l) for t, l in zip(texts, labels) if start_of(t) not in known]
+    return [t for t, _ in kept], [l for _, l in kept]
+
+
+def load_posts(file: str) -> tuple:
     from datasets import load_dataset
 
-    ds = load_dataset(DATASET, data_files={"validation": FILE}, split="validation")
-    return [row["text"] for row in ds], [LABELS[row["label"]] for row in ds]
+    ds = load_dataset(DATASET, data_files={"posts": file}, split="posts")
+    return list(ds["text"]), [LABELS[i] for i in ds["label"]]
+
+
+def load_samples() -> tuple:
+    return unseen(*load_posts(FILE), load_posts(TRAINING_FILE)[0])
 
 
 def report(truth: list, predicted: list) -> dict:

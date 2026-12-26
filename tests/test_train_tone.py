@@ -1,10 +1,20 @@
 import random
 
-from train_tone import batches, clean_split, normalise, start_of
+from benchmark_tone import normalise, start_of, unseen
+from train_tone import batches, clean_split
 
 
 def test_copies_of_a_post_look_the_same():
     assert normalise("Apple FALLS 2%! https://t.co/abc") == normalise("apple falls 2%")
+    # A real pair: the ticker in front once hid 59 copies from the check.
+    assert normalise("$TAP - Barclays cools on Molson Coors https://t.co/F") == normalise("Barclays cools on Molson Coors")
+    assert "2.5%" in normalise("Profit up $5 and 2.5%.")  # an amount is not a ticker
+
+
+def test_posts_seen_in_training_are_not_scored():
+    texts, labels = unseen(["$TAP - Barclays cools on Molson Coors", "Gold is flat"], ["negative", "neutral"],
+                           ["Barclays cools on Molson Coors https://t.co/x"])
+    assert (texts, labels) == (["Gold is flat"], ["neutral"])
 
 
 def test_nothing_from_the_test_set_is_trained_on():

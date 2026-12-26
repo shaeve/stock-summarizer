@@ -24,13 +24,13 @@ def main(argv=None):
     p.add_argument("--mock", action="store_true", help="use the built-in sample articles")
     p.add_argument("--no-save", action="store_true", help="do not write outputs/")
     args = p.parse_args(argv)
+    if hasattr(sys.stdout, "reconfigure"):  # Windows uses cp1252 when output goes to a file, which has no rupee sign
+        sys.stdout.reconfigure(encoding="utf-8")
 
     report = run_pipeline(num_articles=args.num, topic=args.topic, use_mock=args.mock,
                           max_stories=args.stories)
     md = generate_daily_summary(report)
 
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")  # Windows consoles default to cp1252
     print("\n" + "=" * 70 + "\n" + md + "\n" + "=" * 70)
 
     t = report["timings"]

@@ -9,7 +9,7 @@ asleep, the first briefing takes a few extra minutes while the AI models load)
 
 StockN collects the latest stock-market stories, throws out the noise, writes a short summary of each one with
 **BART**, and scores how positive or negative the wording is with a **RoBERTa** model fine-tuned for this project
-(89.6% accuracy; the first version scored 72.5%). Then it puts the clearest good and bad facts side by side, so you
+(89.3% accuracy; the first version scored 72.0%). Then it puts the clearest good and bad facts side by side, so you
 know what happened and what to research next.
 
 > It helps with the research before a decision. It does not predict prices or tell you to buy or sell.
@@ -124,6 +124,7 @@ Never commit `.env` or `.streamlit/secrets.toml`. Both are git-ignored. Colours 
 | `streamlit` is not recognised | Turn the virtual environment on (step 2), then try again |
 | The first briefing seems stuck | It is downloading 2 GB. Progress is shown in the terminal |
 | "No recent stories found" | Use the company's common name, try its sector, or leave the box empty |
+| "There are recent stories ... but the news sites didn't let StockN open them" | Some sites block programs. Try again later, or leave the box empty |
 | "The company news search is busy" | The free search (GDELT) limits how often it can be used. Wait a few minutes, or leave the box empty |
 | The page shows sample articles by itself | No news source answered. Check your connection and try again |
 | It runs out of memory | Close other programs and keep `SUMMARIZER_BACKEND` on `ctranslate2` |
@@ -153,7 +154,7 @@ flowchart LR
 | Decision | Main alternative | Why |
 |---|---|---|
 | BART for summaries | Copying the first three sentences | Higher on all three ROUGE scores |
-| Fine-tuned RoBERTa for tone | Ready-made FinBERT | 89.6% against 72.5% accuracy |
+| Fine-tuned RoBERTa for tone | Ready-made FinBERT | 89.3% against 72.0% accuracy |
 | BART in 8 bits | Full-size BART | 0.7 GB instead of 2.3 GB, with the same quality |
 | RSS feeds and GDELT | NewsAPI | No key, and NewsAPI's free plan doesn't allow public apps |
 | Written filter rules | A trained filter | Needs no labelled data, and can say why a story was dropped |
@@ -193,48 +194,53 @@ Each model does a different job, so each has its own test. Both tests use answer
 
 | Model | Job | Main result | Simple method to beat |
 |---|---|---|---|
-| **RoBERTa, fine-tuned here** | Tone: positive, negative or neutral | **89.6% accuracy**, macro F1 0.865 | Ready-made FinBERT: 72.5%. Always answering "neutral": 65.6% |
+| **RoBERTa, fine-tuned here** | Tone: positive, negative or neutral | **89.3% accuracy**, macro F1 0.861 | Ready-made FinBERT: 72.0%. Always answering "neutral": 66.1% |
 | **BART** | Summaries | **ROUGE-1 0.442**, ROUGE-2 0.237, ROUGE-L 0.330 | Copying the first three sentences: 0.405, 0.201, 0.269 |
 
 Summaries don't have an "accuracy", because one article can have many good summaries. ROUGE measures how much of the
 wording matches a summary written by a person, from 0 to 1.
 
-### Tone accuracy: from 72.5% to 89.6%
+### Tone accuracy: from 72.0% to 89.3%
 
-All three versions were tested on the same 2,388 finance posts, already labelled bearish, bullish or neutral: the
-validation split of [zeroshot/twitter-financial-news-sentiment](https://huggingface.co/datasets/zeroshot/twitter-financial-news-sentiment).
+All three versions were tested on the same 2,194 finance posts, already labelled bearish, bullish or neutral. They come
+from the validation split of [zeroshot/twitter-financial-news-sentiment](https://huggingface.co/datasets/zeroshot/twitter-financial-news-sentiment),
+which has 2,388 posts. The other 194 start like a post in the training file, so they are left out.
+
+Earlier versions of this page said 89.6%. A code review found that about 60 test posts had a copy in the training data, so the
+test was made stricter and all three models were scored again.
 
 | | 1. Ready-made FinBERT | 2. FinBERT, fine-tuned | 3. RoBERTa, fine-tuned (in the app) |
 |---|---|---|---|
-| **Accuracy** (95% range) | 72.5% (70.8% to 74.3%) | 86.3% (85.1% to 87.7%) | **89.6%** (88.5% to 90.8%) |
-| **Macro F1** | 0.668 | 0.817 | **0.865** |
-| Good and bad news swapped | 2.9% of posts | 1.7% | **0.8%** |
-| Right when it is over 90% sure | 85.6% | 93.0% | **96.9%** |
+| **Accuracy** (95% range) | 72.0% (70.2% to 73.8%) | 86.4% (85.0% to 87.8%) | **89.3%** (88.1% to 90.7%) |
+| **Macro F1** | 0.661 | 0.817 | **0.861** |
+| Good and bad news swapped | 2.9% of posts | 1.4% | **0.7%** |
+| Right when it is over 90% sure | 85.5% | 93.1% | **96.8%** |
 
-Compared post by post, the gain over the first version is 17.1 points (95% range 15.2 to 18.9), and over the second it is
-3.3 points (2.0 to 4.7).
+Compared post by post, the gain over the first version is 17.3 points (95% range 15.2 to 19.4), and over the second it is
+2.9 points (1.6 to 4.2).
 
 The model in the app, label by label:
 
 | Label | Precision | Recall | F1 | Posts |
 |---|---|---|---|---|
-| Positive | 0.854 | 0.827 | 0.841 | 475 |
-| Negative | 0.840 | 0.816 | 0.827 | 347 |
-| Neutral | 0.920 | 0.935 | 0.927 | 1,566 |
+| Positive | 0.847 | 0.823 | 0.835 | 429 |
+| Negative | 0.843 | 0.803 | 0.822 | 314 |
+| Neutral | 0.917 | 0.934 | 0.925 | 1,451 |
 
 *Precision*: when it gives this label, how often it is right. *Recall*: how many of the real ones it finds.
 *F1*: the two combined. *Macro F1*: the average of the three F1 scores.
 
 ### How the accuracy was improved
 
-1. **Measured first.** The ready-made FinBERT scored 72.5%, only about 7 points more than always answering "neutral".
-2. **Looked at the mistakes.** 58% were neutral posts called positive or negative. FinBERT learned from formal news
+1. **Measured first.** The ready-made FinBERT scored 72.0%, only about 6 points more than always answering "neutral".
+2. **Looked at the mistakes.** 59% were neutral posts called positive or negative. FinBERT learned from formal news
    sentences, not short posts, and it missed trading phrases such as "go long".
-3. **Cleaned the training data.** 53 of the test posts were also in the training file, which would have made the score look
-   better than it is. Those, near-copies and repeats were removed, leaving 8,320 posts to train on and 920 held back.
-4. **Fine-tuned FinBERT's top 4 layers: 86.3%.** The lower layers stayed frozen and ran just once, so it took about 20
+3. **Cleaned the training data.** Copies of test posts in the training file would make the score look better than it is. Those I
+   found were removed, along with repeats, leaving 8,320 posts to train on and 920 held back. Copies found later are left out
+   of the test instead.
+4. **Fine-tuned FinBERT's top 4 layers: 86.4%.** The lower layers stayed frozen and ran just once, so it took about 20
    minutes on a laptop processor.
-5. **Changed the base model to RoBERTa and trained more layers: 89.6%.** RoBERTa learned from much more text than FinBERT's base model did. Its top 6
+5. **Changed the base model to RoBERTa and trained more layers: 89.3%.** RoBERTa learned from much more text than FinBERT's base model did. Its top 6
    of 12 layers were trained on the same posts, in about 90 minutes.
 6. **Chose fairly.** Each time, the best round was picked on the held-back posts, never on the test posts. For RoBERTa that
    was round 2 of 5. Later rounds scored lower because it had started to memorise.
@@ -253,7 +259,7 @@ The model in the app, label by label:
 | Schedule | Linear warm-up for 10% of the 1,300 steps, then linear decay to zero |
 | Against overfitting | Frozen layers, 10% dropout, weight decay, gradient clipping at 1.0 |
 | Batches | 32 posts of similar length, dynamic padding, up to 96 tokens |
-| Data split | 8,320 train, 920 validation, 2,388 test. Posts that start alike stay on the same side (grouped split) |
+| Data split | 8,320 train, 920 validation, 2,194 test. Posts that start alike stay on the same side (grouped split) |
 | Choosing the round | Best validation macro F1 out of 5 epochs: epoch 2 |
 | Stored as | The trained layers only, in FP16 (86 MB) |
 
@@ -285,6 +291,9 @@ To test another model, set `SENTIMENT_MODEL` first, for example to `ProsusAI/fin
 | Rising inflation and funds that bet against a share were quoted as good news | Rules that skip these, with a test for each |
 | An update could leave the live app on old code, or hold two sets of models in memory | It reloads its own code, waits for a briefing in progress, and lets go of the old models first |
 | Quotes were cut off or made no sense alone | Only complete sentences that stand on their own are quoted |
+| A company search could say "no news" when the search itself had failed | Separate messages for no news, a busy search and pages that can't be opened |
+| One slow web page could hold up everybody's briefing | Each page gets at most 15 seconds and 3 MB |
+| A summary could turn "$2.5 million" into "$2.5 billion" | The figure check compares the size word too |
 | A summary gave a price in pounds instead of dollars | A currency check: no false alarms on 177 summaries, and it caught all 42 signs swapped on purpose |
 | One label can hide mixed news | The tone chart shows each story's lowest and highest sentence, and mixed stories get a warning |
 

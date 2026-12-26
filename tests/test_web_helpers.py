@@ -9,6 +9,7 @@ def test_dollar_amounts_and_links_are_escaped():
 def test_only_web_links_are_allowed():
     assert safe_url("javascript:alert(1)") == ""
     assert safe_url("") == ""
+    assert safe_url("https://[bad/x") == ""
     assert safe_url("https://x.com/a_(b)?q=1") == "https://x.com/a_%28b%29?q=1"
 
 

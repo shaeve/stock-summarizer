@@ -1,10 +1,13 @@
 """News fetching with the network replaced by canned responses."""
+import threading
+import time
 from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
 import fetch_news
-from fetch_news import _clean_topic, _mentions, build_query, fetch_rss_items, get_news_articles, parse_feed
+from fetch_news import clean_topic, _mentions, build_query, fetch_rss_items, get_news_articles, parse_feed
 
 NOW = datetime(2026, 12, 25, 12, tzinfo=timezone.utc)
 FEED = b"""<rss><channel>
@@ -51,9 +54,9 @@ def test_company_name_is_not_confused_with_a_common_word():
 
 
 def test_topic_cannot_break_the_query():
-    assert _clean_topic('Tesla" OR "x') == "Tesla OR x"
+    assert clean_topic('Tesla" OR "x') == "Tesla OR x"
     assert build_query('a" OR "b').count('"') == 2
-    assert _clean_topic("S&P 500") == "S&P 500"
+    assert clean_topic("S&P 500") == "S&P 500"
 
 
 def test_samples_only_when_there_is_no_topic(monkeypatch):
@@ -88,12 +91,15 @@ def test_gdelt_waits_and_retries_when_rate_limited(monkeypatch):
     assert items[0]["title"] == "Oil up 3%" and items[0]["published_at"] == "2026-12-24T16:45:00Z"
 
 
-@pytest.mark.parametrize("code, body, busy", [(429, None, True), (503, None, True), ("timeout", None, True), (200, {}, False)])
+@pytest.mark.parametrize("code, body, busy", [(429, None, True), (503, None, True), (403, None, True), (200, None, True),
+                                              ("timeout", None, True), (200, {}, False)])
 def test_a_refused_search_is_not_the_same_as_no_news(monkeypatch, code, body, busy):
     class R:
         status_code = code
 
         def json(self):
+            if body is None:
+                raise ValueError("not JSON")
             return body
 
     def get(*a, **k):
@@ -107,3 +113,70 @@ def test_a_refused_search_is_not_the_same_as_no_news(monkeypatch, code, body, bu
     problems = []
     assert get_news_articles(10, topic="Tesla", problems=problems) == []
     assert problems == (["search busy"] if busy else [])
+
+
+def test_stories_that_cannot_be_opened_are_not_called_no_news(monkeypatch):
+    found = [{"title": f"Tesla shares {i}", "source": "x", "url": f"https://x.com/{i}", "published_at": "", "blurb": ""}
+             for i in range(3)]
+    monkeypatch.setattr(fetch_news, "fetch_rss_items", lambda t=None: [])
+    monkeypatch.setattr(fetch_news, "fetch_gdelt_items", lambda t, n: found)
+    monkeypatch.setattr(fetch_news, "fetch_full_article", lambda url: "")
+    problems = []
+    assert fetch_news.fetch_free_news(10, "Tesla", problems) == [] and problems == ["pages unreadable"]
+
+
+def test_every_feed_failing_is_reported(monkeypatch):
+    monkeypatch.setattr(fetch_news, "_download_feed", lambda feed: None)
+    monkeypatch.setattr(fetch_news, "fetch_gdelt_items", lambda t, n: [])
+    problems = []
+    assert fetch_news.fetch_free_news(10, "Tesla", problems) == [] and problems == ["search busy"]
+
+
+def test_a_sector_may_be_typed_with_a_capital():
+    assert _mentions("Oil", "Crude oil prices fall") and _mentions("Real Estate", "a slump in real estate")
+    assert not _mentions("Reliance", "less reliance on imports") and not _mentions("Target", "raises its price target")
+
+
+@pytest.fixture
+def site():
+    """A small local web site with a normal page, an endless slow page and a huge page."""
+    class Page(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("content-type", "application/pdf" if self.path == "/pdf" else "text/html; charset=utf-8")
+            self.end_headers()
+            try:
+                if self.path == "/slow":
+                    while True:
+                        self.wfile.write(b"x")
+                        time.sleep(0.05)
+                elif self.path == "/huge":
+                    for _ in range(100):
+                        self.wfile.write(b"x" * 100_000)
+                else:
+                    self.wfile.write(("<p>" + "Shares of Acme rose \u20b95 after strong results today. " * 5 + "</p>").encode())
+            except OSError:
+                pass  # the reader hung up, as it should
+
+        def log_message(self, *args):
+            pass
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Page)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+
+
+def test_slow_and_huge_pages_are_given_up(site, monkeypatch):
+    monkeypatch.setattr(fetch_news.config, "SCRAPE_DEADLINE_S", 0.5)
+    assert "rose \u20b95" in fetch_news.fetch_full_article(site + "/page")
+    start = time.monotonic()
+    assert [fetch_news.fetch_full_article(site + p) for p in ("/slow", "/huge", "/pdf")] == ["", "", ""]
+    assert time.monotonic() - start < 5
+
+
+def test_the_api_key_is_never_printed(monkeypatch, capsys):
+    def refuse(url, params=None, **k):
+        address = fetch_news.requests.Request("GET", url, params=params).prepare().url
+        raise fetch_news.requests.ConnectionError(f"Max retries exceeded with url: {address}")
+    monkeypatch.setattr(fetch_news.requests, "get", refuse)
+    assert fetch_news.fetch_real_news("SECRET123", 10, "Tesla") == [] and "SECRET123" not in capsys.readouterr().out

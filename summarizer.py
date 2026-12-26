@@ -136,7 +136,7 @@ def lead_sentences(text: str, n: int = 2) -> str:
 
 def trim_to_sentence(summary: str) -> str:
     """If generation hit the length limit mid-sentence, drop the unfinished tail."""
-    if not summary or summary[-1] in ".!?\"'":
+    if not summary or summary[-1] in ".!?\"'\u201d\u2019":
         return summary
     sents = split_sentences(summary)
     return " ".join(sents[:-1]) if len(sents) > 1 else summary
