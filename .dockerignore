@@ -1,9 +1,8 @@
-# Leave everything out, then allow only what the app needs. A new file with a key
-# in it can't end up in the image by accident.
+# Leave everything out, then allow only what the app needs, so .env, secrets.toml and
+# copies of them stay out of the image.
 *
 !*.py
 !requirements.txt
-!model/
-!.streamlit/
-.streamlit/secrets.toml
-**/__pycache__
+!model/README.md
+!model/roberta_top_layers.safetensors
+!.streamlit/config.toml

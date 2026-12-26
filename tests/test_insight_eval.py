@@ -200,3 +200,76 @@ def test_sentences_are_split_at_curly_quotes():
     text = "Output fell 35%. \u201cPrices have bottomed out.\u201d Shares rose 3%. He asked, \u201cWhy now?\u201d and left."
     assert split_sentences(text) == ["Output fell 35%.", "\u201cPrices have bottomed out.\u201d", "Shares rose 3%.",
                                      "He asked, \u201cWhy now?\u201d and left."]
+
+
+@pytest.mark.parametrize("text", [
+    "Wipro shares have declined 31% in 2026 so far, extending their losses to 32% over one year.",
+    "Jio Financial Services shares have declined 31% year-to-date, with losses of 32% over one year.",
+    "HDFC Life shares have fallen 22.66% year-to-date, while their three-year losses stand at 23%.",
+    "The Sensex extends losses and falls 400 points in a weak session on Friday.",
+    "Stocks fell sharply on Tuesday as inflation climbed to a three-year high.",
+    "Paytm's losses widened to 500 crore rupees in the September quarter, filings showed.",
+    "Core inflation, which leaves out food, accelerated to a three-year high in November.",
+])
+def test_bad_news_is_quoted_as_bad_news(text):
+    assert sentiment.quotable(text, "", -1)
+
+
+@pytest.mark.parametrize("text", [
+    "The Sensex erased early losses to end 300 points higher on Friday.",
+    "The Nifty pared early losses and rose 1% by the close on Friday.",
+    "US stocks rose to a record high as inflation eased to 2.4% in November.",
+    "Paytm's losses narrowed sharply in the September quarter, filings showed.",
+])
+def test_good_news_is_quoted_as_good_news(text):
+    assert sentiment.quotable(text, "", 1)
+
+
+@pytest.mark.parametrize("text, sign", [
+    ("Paytm's losses widened to 500 crore rupees in the September quarter, filings showed.", 1),
+    ("Infosys shares fell 2% on Thursday, extending losses to a second session.", 1),
+    ("Paytm's losses fell to 200 crore rupees in the September quarter, filings showed.", -1),
+    ("Reliance cut its losses by 40% in the September quarter, filings showed.", -1),
+    ("Stocks were calm on Tuesday as inflation climbed to a three-year high.", 1),
+    ("Core inflation, which leaves out food, accelerated to a three-year high in November.", 1),
+    ("The Federal Reserve is watching rising unemployment in several large states.", 1),
+])
+def test_a_likely_misreading_is_not_quoted(text, sign):
+    assert not sentiment.quotable(text, "", sign)
+
+
+@pytest.mark.parametrize("text", [
+    "Nvidia reported record quarterly revenue as the company sold more AI chips.",
+    "Tesla said the company delivered a record 480,000 cars in the third quarter.",
+    "Shares of SBI rose as the bank reported its highest ever quarterly profit.",
+    "Jefferies has a Buy call on the shares of Allied Blenders for the long term.",
+    "Shares rose 5% on Thursday after Tesla's quarterly profit beat analyst estimates.",
+    "Last quarter, Infosys said its cloud business grew faster than expected.",
+    "Tesla rose 4% on Friday, its best day since the start of October.",
+])
+def test_short_and_one_word_names_count(text):
+    assert sentiment.quotable(text, "", 1)
+
+
+@pytest.mark.parametrize("text", [
+    "In Europe the company reported record sales for the third quarter.",
+    "On Wall Street the stock jumped 9% in heavy trading on Thursday.",
+    "The Mumbai-based company reported record sales for the third quarter.",
+    "Analysts said the company should report record sales in the third quarter.",
+    "US officials approved the plan after the company offered to sell two units.",
+    "Shares rose 5% on Thursday after quarterly profit beat analyst estimates.",
+    "Net profit rose 23% to 500 crore rupees in the quarter ended September.",
+    "Revenue grew 11% from a year earlier on strong demand for cloud services.",
+    "Last quarter, it earned 200 million dollars from its cloud business.",
+])
+def test_a_quote_without_a_name_is_skipped(text):
+    assert not sentiment.quotable(text, "", 1)
+
+
+@pytest.mark.parametrize("text, title, same", [
+    ("Infosys' net profit rose 11% in the third quarter", "Infosys Q3 results", True),
+    ("Elara has a buy rating on HP with a target price of 40", "HP gets a buy rating", True),
+    ("US stocks closed higher on Friday", "US tariffs hit farm exports", False),  # in too many headlines
+])
+def test_short_names_and_possessives_match_the_headline(text, title, same):
+    assert sentiment._about_headline(text, title) == same

@@ -110,16 +110,33 @@ _NEEDS_CONTEXT = re.compile(
     r"(?! (?:in|of|by|at|to|for|between)\b)|"
     r"The \w+ (?:comes?|came) (?:as|at|after|amid|on)\b|"
     r"Shares (?:have|has|had|are|were)\b)")
-_POINTS_BACK = re.compile(r"\bthat (?:time|timeframe|period)\b|\b(?:on|in|of) the (?:stock|shares)\b(?! (?:market|exchange))|"
+# "Shares rose 5%" or "Net profit fell": whose? Fine if a name comes later in the sentence.
+_WHOSE = re.compile(r"^(?:Shares (?:rose|fell|gained|jumped|slipped|dropped|climbed|surged|closed|ended|declined|advanced)\b.*\d|"
+                    r"(?:Net |Operating |Quarterly )?(?:[Pp]rofits?|[Ll]oss|[Ii]ncome|[Rr]evenues?|[Ss]ales|[Ee]arnings) "
+                    r"(?:rose|fell|grew|jumped|slipped|dropped|climbed|surged|declined|increased|came|stood|was|were)\b)")
+# "Last quarter, it lost $200 million": who did?
+_LATE_PRONOUN = re.compile(r"^(?:In|On|For|During|At|By|After|Over|Since|Last|Earlier)\b[^,]{0,40}, "
+                           r"(?:it|he|she|they|its|his|her|their)\b")
+_POINTS_BACK = re.compile(r"\bthat (?:time|timeframe|period)\b|"
+                          r"\b(?:on|in|of) the (?:stock|shares)\b(?! (?:market|exchange|of (?-i:[A-Z])))|"
                           r"\badded\.?$", re.I)
 # "The company" is only clear if a name comes first ("Tesla's profit rose as the company sold more cars")
 # or right after ("the brokerage firm Jefferies").
-_UNNAMED = re.compile(r"\b[Tt]he (?:(?:(?:[a-z][\w-]*|[A-Z]{2,4}) ){0,4}(?:company|firm|stock|bank|lender|brokerage|"
+_UNNAMED = re.compile(r"\b[Tt]he (?:(?:(?:[a-z][\w-]*|[A-Z]{2,4}|[A-Z]\w*-(?:based|listed)) ){0,4}(?:company|firm|stock|bank|lender|brokerage|"
                       r"(?:auto|car|chip|drug)maker|retailer|miner|insurer|airline|startup|conglomerate)|"
-                      r"companies|firms|shares|group|(?:benchmark |broader )?index)\b(?! (?:market|exchange|firm|company|[A-Z]))")
-_NAME = re.compile(r"(?<!^)(?<![\"'\u201c\u2018])\b(?!(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day|January|February|March|April|"
-                   r"May|June|July|August|September|October|November|December)[A-Z][a-z]{2,}|"
-                   r"^(?!The\b)[A-Z]\w+(?=['\u2019]s\b| (?:shares|stock)\b)")
+                      r"companies|firms|shares|group|(?:benchmark |broader )?index)\b(?! (?:market|exchange|firm|company|of [A-Z]|[A-Z]))")
+_NAME = re.compile(
+    # A capitalised word after the start, but not a day, a month or a place ("In Europe the company...").
+    r"(?<!^)(?<![\"'\u201c\u2018])\b(?!(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day|January|February|March|April|"
+    r"May|June|July|August|September|October|November|December|"
+    r"(?:Europe|Asia|America|India|China|Japan|Britain|Germany|Wall|Street|New|York|London|Mumbai|Tokyo|Hong|Kong)\b)[A-Z][a-z]{2,}|"
+    # The first word, if it owns something, has shares, or does something only a named company does.
+    r"^(?!The\b)[A-Z]\w+(?=['\u2019]s\b| (?:shares|stock)\b)|"
+    r"^(?!(?:The|Analysts?|Investors|Officials|Executives|Management|Traders|Brokerages?|Experts|Sources|Reports|Regulators)\b)"
+    r"[A-Z][\w&.-]*(?: [A-Z][\w&.-]*){0,3} (?:said|reported|posted|announced|launched|unveiled)\b|"
+    # Capitals such as SBI or TCS, but not everyday ones.
+    r"\b(?!(?:US|UK|EU|UAE|AI|IT|EV|TV|IPO|CEO|CFO|COO|GDP|CPI|PCE|PMI|ETF|PSU|FY|NSE|BSE|NYSE|SEC|SEBI|RBI|USD|INR|EPS|YOY|AND|THE)\b)"
+    r"[A-Z]{2,5}\b")
 _PAGE_FURNITURE = re.compile(r" \| |\bkey (?:takeaways|points)\b", re.I)
 _RATING = re.compile(r"\b(?:target price|price target|buy rating|sell rating|initiated coverage)\b", re.I)
 # Words found in so many headlines that sharing one doesn't mean a sentence is about the same thing.
@@ -137,12 +154,29 @@ _BETS_AGAINST = re.compile(r"\b(inverse|short[- ]sellers?|short(?=[^.]*\bETFs?\b
 
 # Tone models tend to read "rose to a high" as good news even when the thing rising is bad.
 _BAD_WHEN_UP = re.compile(r"\b(inflation|cpi|pce|consumer prices|unemployment|jobless|layoffs|job cuts|"
-                          r"defaults?|bad loans|npas?|deficit|net loss|"
-                          r"(?<!extend )(?<!extended )(?<!extending )(?<!pared )(?<!paring )losses)\b", re.I)
+                          r"defaults?|bad loans|npas?|deficit|net loss)\b", re.I)
 _UP = re.compile(r"\b(rose|rises?|rising|risen|jump\w*|climb\w*|surg\w*|soar\w*|accelerat\w*|increas\w*|"
                  r"widen\w*|grew|higher|hotter|highs?)\b", re.I)
 _DOWN = re.compile(r"\b(fell|falls?|falling|fallen|drop\w*|declin\w*|eas(?:ed|es|ing)|cool\w*|slow\w*|"
                    r"narrow\w*|shrank|lower|lows?)\b", re.I)
+_CLAUSE = re.compile(r"[,;:]|\b(?:as|after|while|but|and|amid|despite|though|although|because|when|since)\b", re.I)
+# "Losses" needs its own rule: a share that falls "extends its losses", which has nothing to do with a company losing less.
+_WHOSE_LOSSES = r"(?: (?:its|their|the|some|early|earlier|recent|quarterly|annual|net|initial|intraday)){0,3} losses\b"
+_LOSSES_UP = re.compile(r"\b(?:widen|extend|deepen)\w*" + _WHOSE_LOSSES + r"|\b(?:wider|higher|bigger|rising) losses\b|"
+                        r"\blosses(?: (?:have|has|had|also|sharply))? (?:widened|rose|grew|increased|jumped|surged|climbed|deepened)\b", re.I)
+_LOSSES_DOWN = re.compile(r"\b(?:narrow\w*|shr[aiu]nk\w*|cut|cuts|cutting|trim\w*|reduc\w*|par(?:e|es|ed|ing)|eras\w*|"
+                          r"recover\w*|recoup\w*|revers\w*)" + _WHOSE_LOSSES + r"|\b(?:narrower|lower|smaller) losses\b|"
+                          r"\blosses(?: (?:have|has|had|also|sharply))? (?:narrowed|shrank|fell|dropped|declined|eased)\b", re.I)
+
+
+def _likely_misread(text: str, sign: int) -> bool:
+    """Would this be good news about something bad rising, or bad news about something bad falling?"""
+    if (_LOSSES_UP if sign > 0 else _LOSSES_DOWN).search(text):
+        return True
+    # In "Stocks fell as inflation rose", only the second half says what inflation did.
+    said = [c for c in _CLAUSE.split(text) if _BAD_WHEN_UP.search(c) and (_UP.search(c) or _DOWN.search(c))]
+    wrong_way = _UP if sign > 0 else _DOWN
+    return any(wrong_way.search(c) for c in said or [text] if _BAD_WHEN_UP.search(c))
 
 
 def _leans_on_context(text: str) -> bool:
@@ -151,13 +185,19 @@ def _leans_on_context(text: str) -> bool:
         return True
     if text.count("\u201c") != text.count("\u201d") or text.count('"') % 2:
         return True  # half of a quotation
+    if _WHOSE.match(text) and not _NAME.search(text):
+        return True
+    late = _LATE_PRONOUN.match(text)
+    if late and not _NAME.search(late.group()):
+        return True
     unnamed = _UNNAMED.search(text)
     return bool(unnamed) and not _NAME.search(text[:unnamed.start()])
 
 
 def _topic_words(text: str) -> set:
-    words = (re.sub(r"['\u2019]s$", "", w) for w in re.findall(r"[a-z0-9][\w'\u2019&-]{2,}", text.lower()))
-    return {w.rstrip("s") for w in words if w not in _COMMON and w.rstrip("s") not in _COMMON}
+    words = (re.sub(r"['\u2019]s?$", "", w) for w in re.findall(r"[a-z0-9][\w'\u2019&-]{2,}", text.lower()))
+    short = set(re.findall(r"\b[A-Z]{2}\b", text)) - {"US", "UK", "EU", "AI", "IT", "EV", "TV"}  # GM, HP
+    return {w.rstrip("s") for w in words if w not in _COMMON and w.rstrip("s") not in _COMMON} | short
 
 
 def _about_headline(text: str, title: str) -> bool:
@@ -189,7 +229,7 @@ def quotable(text: str, title: str, sign: int) -> bool:
         return False
     if title and _RATING.search(text) and not _about_headline(text, title):
         return False  # "Elara has a buy rating and a target price of 560": on which share?
-    return not (_BAD_WHEN_UP.search(text) and (_UP if sign > 0 else _DOWN).search(text))
+    return not _likely_misread(text, sign)
 
 
 def analyze_all_sentiments(articles: list) -> list:

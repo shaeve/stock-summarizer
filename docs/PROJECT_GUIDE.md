@@ -751,7 +751,7 @@ free host has.
 | `train_tone.py` | Cleans the training posts, fine-tunes RoBERTa, saves the trained layers to `model/` |
 | `benchmark_tone.py` | Measures tone accuracy on 2,194 posts labelled by people |
 | `benchmark.py` | Measures BART against human-written summaries and Lead-3 |
-| `tests/` | 146 automated tests, with the big models replaced by stand-ins |
+| `tests/` | 200 automated tests, with the big models replaced by stand-ins |
 | `.github/workflows/tests.yml` | Tells GitHub to run those tests, and to build and start the Docker image, on every push |
 | `Dockerfile`, `.dockerignore` | The recipe for the Docker image, and the list of files allowed into it |
 
@@ -891,7 +891,7 @@ it isn't used to pick the best round.
 flowchart LR
     DEV["Laptop<br/>code, tests, training"] -- "git push" --> GH["GitHub<br/>main branch"]
     GH -- "noticed automatically" --> ST["Streamlit Community Cloud<br/>about 2.7 GB of memory"]
-    GH -- "every push" --> CI["GitHub Actions<br/>146 tests, Docker check"]
+    GH -- "every push" --> CI["GitHub Actions<br/>200 tests, Docker check"]
     CI -- "pass or fail" --> DEV
     HF["Hugging Face"] -- "about 2 GB, first start" --> ST
     ST --> V["Visitors<br/>stockn.streamlit.app"]
@@ -1018,9 +1018,11 @@ adds `[+1234 chars]`. That's not enough to summarise.
 5. Prefer the `<article>` element, else `<main>`, else the whole page.
 6. Take every `<p>` paragraph, keep those longer than 60 characters (short ones are
    usually captions, bylines, "Share this").
+   First, though, `_not_free` checks the page's own description (`_page_parts`). If the publisher marks the page as **not free to read**, nothing is
+   taken from it, even if the server sends the whole text, and the feed's short description is used.
 7. If that gives fewer than 60 useful words (`_enough`), look in the page's **JSON-LD** (`_body_from_data`). That is a description
    of the page that sites publish for programs, and its `articleBody` field often holds the whole article. The Economic Times
-   needs this. An article marked as not free to read is skipped. Paragraphs, headings and links are often joined without a space there
+   needs this. Paragraphs, headings and links are often joined without a space there
    ("limited impactBank of Japan"), so they are separated first.
 8. Return the text capped at 4000 characters, or `""` if there still isn't enough (the site probably blocked the download or has a
    paywall).
@@ -1331,7 +1333,7 @@ labels, so a 51%-positive article counted the same as a 99%-positive one. Using
   | Skipped | Example |
   |---|---|
   | Openings that point back | "Its production fell", "Likewise, ...", "The move comes as ..." |
-  | A company or share without a name | "The company's revenue rose 20%". Kept: "Tesla's profit rose as the company sold more cars" |
+  | A company or share without a name | "The company's revenue rose 20%", "Shares rose 5% on Thursday". Kept: "Tesla's profit rose as the company sold more cars" |
   | A rating that doesn't say for which share | "Elara has a buy rating and a target price of 560" |
   | Half of a quotation, or page furniture | "Key Takeaways - ..." |
   | Funds that bet against a share | Their gains are bad news for it |
@@ -1339,8 +1341,10 @@ labels, so a 51%-positive article counted the same as a 99%-positive one. Using
 - **About the story's own subject** (`_clearest`): a sentence that shares a word with the headline is preferred, if its score is
   within 0.25 of the strongest one and still at least 0.5. Words found in most headlines, such as "shares", don't count (`_topic_words`).
 - **A guard for "up is bad" measures.** In a live test, the first model (FinBERT) called rising inflation good news. A sentence about
-  inflation, unemployment, layoffs, losses or bad loans is now left out of the good side if it says they rose, and out
-  of the bad side if it says they fell. The guard only affects which sentences are quoted. The tone scores still
+  inflation, unemployment, layoffs or bad loans is now left out of the good side if it says they rose, and out
+  of the bad side if it says they fell (`_likely_misread`). It looks at the part of the sentence that contains the bad thing, so "Stocks fell as inflation rose" is
+  still bad news. "Losses" has its own rule, because a share that "extends its losses" is falling, while a company that
+  "narrows its losses" is improving. The guard only affects which sentences are quoted. The tone scores still
   contain the mistake, and other misreadings are possible, so the box tells readers to open the story.
 - **Check these yourself**, worked out by rules:
 
@@ -1593,7 +1597,7 @@ later, but a host still counts it as used.
 
 ### `tests/`: automated tests (pytest)
 
-146 tests, under a minute, no model downloads or internet needed:
+200 tests, under a minute, no model downloads or internet needed:
 
 - `test_preprocess.py`: whole-word matching (the "whether"/"transport" cases), crypto
   still blocked, the 2-keyword rule, live false positives (bail story, book list)
@@ -1641,6 +1645,8 @@ These are short, but listed so that no part of the code is a surprise.
 |---|---|---|
 | `fetch_free_news` | `fetch_news.py` | Runs the keyless route: RSS first, GDELT to top up a company search |
 | `_enough`, `_body_from_data` | `fetch_news.py` | Is there enough text to be an article; the article text from a page's JSON-LD |
+| `_page_parts`, `_not_free` | `fetch_news.py` | The JSON-LD items about the page itself; whether the publisher marks it as not free |
+| `_whole` | `fetch_news.py` | Removes broken characters, such as half an emoji, that would crash the tone model |
 | `_download_feed`, `_plain` | `fetch_news.py` | Download one feed safely; strip HTML from its text |
 | `_as_article` | `preprocess.py` | Lets the filter accept plain text as well as article dicts |
 | `_generation_limits` | `summarizer.py` | The length budget for a summary |
@@ -1672,7 +1678,7 @@ These are short, but listed so that no part of the code is a surprise.
 | `requirements.txt` | Runtime packages. Links Linux hosts to the small CPU-only PyTorch, not the multi-GB GPU one |
 | `requirements-dev.txt` | Adds `pytest` and `datasets` (for tests and benchmark) |
 | `Dockerfile` | Builds the image: Python 3.14, the packages, the code, a user without admin rights, a health check, and one folder (`/data`) for models and reports |
-| `.dockerignore` | Leaves everything out of the image except the files the app needs, so a key can't get in by accident |
+| `.dockerignore` | Leaves everything out of the image except the files the app needs, so `.env`, `secrets.toml` and copies of them stay out |
 | `.github/workflows/tests.yml` | The automatic checks: two test jobs (Python 3.11 and 3.14) and one Docker job |
 | `.env.example` | Template for `.env` (optional NewsAPI key and settings) |
 | `.gitignore` | Keeps `.env`, `secrets.toml`, `outputs/`, `.venv/`, caches out of git |
@@ -1977,6 +1983,7 @@ which articles of this kind were picked.
 | Fetching | If the paragraphs give fewer than 60 useful words, the article text in the page's JSON-LD is used |
 | Fetching | If that isn't enough either, the headline and description are used, and the reader is told |
 | Fetching | A page that takes over 15 seconds or 3 MB is given up |
+| Fetching | A page marked by its publisher as not free to read is never used in full |
 | Filtering | Notices and opinion pieces are rejected |
 | Filtering | At least 35 words and 2 sentences |
 | Filtering | 1 crypto word, or 2 different lifestyle words, rejects the article ("hotel" and "hotels" count as one) |
@@ -2367,9 +2374,27 @@ project.
     **Also found:** "shares fell, extending losses" was never quoted as bad news, because a rule for "losses narrowed" caught it. **Lesson:** test a rule on
     real text that it hasn't seen, and look for a better signal before adding more exceptions.
 
-**What the code review was for.** Stories 20 to 23 came from one review of the whole code base, along with 16 smaller points. Among them: a
+26. **One web page could freeze the app for everybody.** A second code review tried a page made of 200,000 "<" signs. It took 26 seconds, and every visitor's page stopped as well.
+    **Cause:** the pattern that removes HTML tags, `<[^>]+>`, searched to the end of the text again for every "<". The time grows with the square of the length (**quadratic time**), and Python can't run
+    anything else during a pattern search. The name for this weakness is **ReDoS** (regular expression denial of service). My 15-second limit didn't help, because it covered only the download.
+    **Fix:** `<[^<>]+>` stops at the next "<", and only the first 20,000 characters of the data are cleaned. A test fails if a hostile page takes over 3 seconds. **Lesson:** a limit on one step doesn't protect the next one.
+
+27. **Half an emoji could break a whole briefing.** Some sites cut a text at a fixed length, sometimes in the middle of an emoji. The half that is left (a **lone surrogate**) isn't valid text, so the
+    tokenizer raised an error and nobody got a briefing. **Fix:** every downloaded text is cleaned in one place (`_whole`). **Lesson:** one bad item in a batch must never stop the batch.
+
+28. **A guard that hid real bad news.** The rule from section 5 that stops "inflation rose" from counting as good news looked at the whole sentence. So "Wipro shares have declined 31%, extending their losses to 32%" could never be quoted as
+    bad news, and "US stocks rose as inflation eased" could never be good news. Story 25 had fixed only one wording of this. **Fix:** the rule now looks at the right part of the sentence, and "losses" has its own rule. **Checked:** on the 88 saved
+    live stories no quote was lost, and one changed, for the better. **Lesson:** when the same rule needs a second exception, the rule itself is wrong.
+
+29. **A paid article was only half protected.** The app skipped articles marked as not free when it read them from JSON-LD, but not when the same text was in normal paragraphs. In the review, 6 of 11 BusinessLine
+    stories were marked that way and were still read in full. **Fix:** one check for the whole page. **The cost:** a few stories are now only short descriptions. In a live check afterwards, 52 of 56 stories were still read in full.
+
+**What the code reviews were for.** Stories 20 to 23 came from one review of the whole code base, along with 16 smaller points. Among them: a
 briefing with no title that stayed on the page after a failed search, an API key that could appear in an error message, and "$2.5
 million" turning into "$2.5 billion" without a warning. All were fixed. Most have an automated test.
+
+A second review, on 27 December, looked only at what had changed since the first. It made 12 points, and I reproduced each one before changing anything. Stories 26 to 29 are the four that mattered most. The other eight were smaller: names such as "mmBtu" cut in two, a
+page check on GitHub that would have passed with a broken app, one-word company names that weren't recognised, and similar. All 12 are fixed.
 
 A good way to tell any of these: **symptom → investigation → root cause → fix →
 how you prevented it coming back (a test)**.
@@ -2574,7 +2599,7 @@ streamlit run app.py          # web app at http://localhost:8501
 python main.py --mock         # CLI with sample data
 python main.py --topic Nvidia # CLI, one company
 pip install -r requirements-dev.txt
-pytest                        # 146 tests
+pytest                        # 200 tests
 python benchmark.py           # reference-based ROUGE
 python benchmark_tone.py      # tone accuracy against human labels
 python train_tone.py          # fine-tune RoBERTa again (about 90 minutes)
@@ -2600,10 +2625,10 @@ Then open <http://localhost:8501>. Give Docker at least 3 GB of memory.
 | `-e MAX_STORIES=6` | Optional: change a setting from `config.py` |
 
 **What was checked** (Docker on Windows, held to 2 processors and 2.7 GB of memory, like the free host): the image takes 1.9 GB of disk space. The first start, including the model download, the conversion of BART and a 10-story sample briefing, took 3 minutes 35 seconds.
-The same briefing with the models already in the volume took 44 seconds. It was never stopped for using too much memory. All 146 tests also passed on Linux with Python 3.11 and 3.14.
+The same briefing with the models already in the volume took 44 seconds. It was never stopped for using too much memory. All the tests also passed on Linux with Python 3.11 and 3.14.
 
-**The automatic tests** need no commands. After a push, open the **Actions** tab on GitHub. A green tick means that all 146 tests passed on Python 3.11 and 3.14,
-and that the Docker image was built, its AI libraries loaded and its page answered. A red cross opens the log with the failing test.
+**The automatic tests** need no commands. After a push, open the **Actions** tab on GitHub. A green tick means that all 200 tests passed on Python 3.11 and 3.14,
+and that the Docker image was built, its AI libraries loaded, the page's code ran without an error and the page answered. A red cross opens the log with the failing test.
 The first run, on 27 December 2026, passed. The three jobs run side by side, and the longest one, the Docker check, took about two and a half minutes.
 
 **Deploy to Streamlit Community Cloud (free):** push to GitHub, sign in at
@@ -2743,14 +2768,21 @@ late. RSS needs no key, is allowed to be read by programs, and gives more releva
 **Q: How do you scrape the article text?**
 Remove script, style, nav, header, footer, aside and form tags; take the `<article>`
 or `<main>` element; keep paragraphs longer than 60 characters; and cap at 4000
-characters. If that gives fewer than 60 useful words, I use the article text in the page's JSON-LD, unless the site marks the
-article as paid. If there still isn't enough, I use the feed's short description and tell the reader.
+characters. If that gives fewer than 60 useful words, I use the article text in the page's JSON-LD. A page
+that its publisher marks as not free is never read in full. If there still isn't enough, I use the feed's short description and tell the reader.
 
 **Q: What is JSON-LD, and why did you need it?**
 It's a block of data that a site puts in its page so that programs, such as search engines, can read the headline, date and
 sometimes the full text. The Economic Times doesn't keep its articles in normal paragraphs, so my scraper found only a few words. With
 JSON-LD, the stories read in full went from 8 to 18 out of 20. I noticed it because the live app warned that 7 of 11 stories "could only be read
 as short descriptions".
+
+**Q: What is the worst bug you found?**
+A web page made of thousands of "<" signs could freeze the app for every visitor. My pattern for removing HTML tags took quadratic time, and Python can't do anything else during a pattern search. I changed the
+pattern so that its time grows in line with the length, limited the text, and added a test with a time limit. The weakness is called ReDoS.
+
+**Q: How do you treat articles behind a paywall?**
+I don't use them. Many sites mark them in the page's data with `isAccessibleForFree: false`. If I see that, I use only the short description from the feed, even when the full text is technically there.
 
 **Q: What stops one slow web site from blocking everybody?**
 A limit on the whole download: about 15 seconds and 3 MB. The usual timeout isn't enough, because it only limits each wait for more data, and a page
@@ -2931,15 +2963,15 @@ documents the format. Earlier the key was in the code; I removed it and the key
 should be rotated.
 
 **Q: How did you test it?**
-146 pytest tests covering filtering edge cases (including regression tests for real
+200 pytest tests covering filtering edge cases (including regression tests for real
 bugs), news fetching, aggregation, evaluation, the web page and an end-to-end pipeline run
 with the models stubbed via monkeypatch. Plus full runs on real models with sample and live data.
 
 The same tests run on GitHub after every push, on Python 3.11 and 3.14.
 
 **Q: What does your CI do, exactly?**
-CI means continuous integration: checking every change automatically. On each push, GitHub Actions starts three clean Linux machines. Two install the packages and run all 146
-tests, on the oldest and newest Python I support. The third builds the Docker image, loads the AI libraries, starts it and waits for the page to answer. The whole check takes about three minutes.
+CI means continuous integration: checking every change automatically. On each push, GitHub Actions starts three clean Linux machines. Two install the packages and run all 200
+tests, on the oldest and newest Python I support. The third builds the Docker image, loads the AI libraries, runs the page's code and waits for the page to answer. The whole check takes about three minutes.
 
 **Q: Does a failed test stop the live app from updating?**
 Not today. Streamlit watches the main branch itself, so a failure warns me but doesn't block. The fix is to work on a branch and use a **branch protection** rule that only
@@ -2953,7 +2985,7 @@ No. Streamlit's free host installs from `requirements.txt` itself. The image is 
 
 **Q: How did you make the image small and safe?**
 It starts from the slim Python image and uses the processor-only PyTorch, which avoids several GB of graphics-card libraries. The models go into a volume, not the image. It runs as a normal user, and `.dockerignore`
-blocks everything except the files on a short list, so no key can slip in.
+blocks everything except the files on a short list, which leaves out the files that can hold a key.
 
 **Q: What's the difference between an image, a container and a volume?**
 The image is the packed app, which never changes. A container is one running copy of it. A volume is storage outside the container, so the models and reports survive when the container is replaced.
@@ -3204,6 +3236,7 @@ the output is trustworthy.
 | **Precision / recall** | Correct share of output / covered share of reference |
 | **Pre-training** | Self-supervised training on a large general corpus |
 | **Quantisation** | Storing weights with fewer bits to save memory |
+| **ReDoS** | An attack, or accident, where a certain text makes a search pattern take extremely long |
 | **Regularisation** | Anything that discourages overfitting, such as dropout and weight decay |
 | **RoBERTa** | BERT's design with better training and more text; this project's tone model, fine-tuned |
 | **ROUGE** | Overlap-based summarisation metric (ROUGE-1, -2, -L) |
@@ -3315,13 +3348,13 @@ neutral `#8E9490`. The green and red pass a colour-blindness check.
 > - Benchmarked BART against a Lead-3 baseline on 63 finance-related CNN/DailyMail articles: ROUGE-1/2/L of 0.442/0.237/0.330 vs 0.405/0.201/0.269.
 > - Cut BART's memory from 2.3 GB to 0.7 GB with post-training INT8 quantisation and no measurable ROUGE loss, fitting both models on a free 2.7 GB host.
 > - Added hallucination checks for figures and currencies; the currency check caught all 42 injected errors with no false alarms on 177 summaries.
-> - Containerised the app with Docker and set up CI with GitHub Actions: every push runs 146 automated tests on Python 3.11 and 3.14 and checks that the image builds and starts.
+> - Containerised the app with Docker and set up CI with GitHub Actions: every push runs 200 automated tests on Python 3.11 and 3.14 and checks that the image builds and starts.
 
 **Short version (three lines):**
 
 > - Built and deployed StockN, a live NLP app that summarises market news with BART and scores its tone with a fine-tuned RoBERTa.
 > - Raised tone accuracy from 72.0% to 89.3% (macro F1 0.661 to 0.861) with partial fine-tuning on 8,320 finance posts, tested on 2,194 unseen posts.
-> - Cut BART's memory by about 70% with INT8 quantisation, added hallucination checks, and packaged it with Docker and CI (146 automated tests on every push).
+> - Cut BART's memory by about 70% with INT8 quantisation, added hallucination checks, and packaged it with Docker and CI (200 automated tests on every push).
 
 **If there's no room for seven bullets,** keep the pipeline, the fine-tuning, the quantisation and the Docker and CI bullets. They show four different skills.
 
@@ -3549,7 +3582,7 @@ No. Those were simple swaps that I made. It shows the check works on the kind of
 
 #### Bullet 7: Docker and CI
 
-> Containerised the app with Docker and set up CI with GitHub Actions: every push runs 146 automated tests on Python 3.11 and 3.14 and checks that the image builds and starts.
+> Containerised the app with Docker and set up CI with GitHub Actions: every push runs 200 automated tests on Python 3.11 and 3.14 and checks that the image builds and starts.
 
 **Say it:** "I packed the app so it runs the same on any computer with Docker. And each time I push code, GitHub runs all my tests on two versions of Python, builds the image and checks that the page answers. So I find out
 within minutes if a change broke something."
@@ -3560,15 +3593,19 @@ within minutes if a change broke something."
 | **CI** | Continuous integration: every change is tested automatically |
 | **GitHub Actions** | GitHub's own service for running such checks |
 | **Every push** | Each time new code is sent to the main branch, and on each pull request |
-| **146 automated tests** | Small programs that check the code, run with one command |
+| **200 automated tests** | Small programs that check the code, run with one command |
 | **Python 3.11 and 3.14** | The oldest and newest versions the project supports |
 
-**Q: What do the 146 tests cover?**
+**Q: What do the 200 tests cover?**
 Cleaning, filtering, fetching, tone rules, the checks, training helpers, the page itself, and the whole pipeline. The AI models are replaced by simple stand-ins, so the tests are quick and always give the same result.
 
 **Q: Did adding this find any problems?**
 All the tests passed, but running real briefings in the container showed something new: BART's wording isn't identical on Windows and Linux. I ran the 63-article benchmark on both. Only 14 summaries were
 word for word the same, but the ROUGE scores matched within noise (0.449 on Linux, 0.442 on Windows). The tone scores of the sample briefing were identical. I publish the lower figures.
+
+**Q: How do you know the Docker check itself works?**
+At first it didn't, fully. It only asked whether the server answered, and Streamlit answers even when the app's code is broken, because that code runs only when somebody opens the page. A review pointed this out. Now the check runs the page's
+code as well. I tested it by removing a file on purpose: the old check would have passed, and the new one failed.
 
 **Q: Is this CI/CD, or only CI?**
 Both parts exist, but they aren't joined. GitHub Actions does the testing. Streamlit does the deployment, whenever the main branch changes. Joining them, so that only tested code goes live, is the next step.
@@ -3655,7 +3692,7 @@ benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone
 | Article text | Paragraphs only, with no limit on slow pages | Paragraphs, then JSON-LD, with a limit on time and size |
 | Summary checks | ROUGE against the article | Also figures, their size (million or billion), currencies, and a human-written benchmark |
 | Where it runs | One laptop | Online for anyone, or on a laptop |
-| Tests | None | 146, run by GitHub on every push |
+| Tests | None | 200, run by GitHub on every push |
 | Packaging | Setup by hand | Setup by hand, or one Docker image |
 
 ### 18.3 What changed since the earlier guide
@@ -3678,14 +3715,15 @@ benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone
 - The live deployment and its measured results (sections 10 and 12).
 - Quantisation and the bootstrap explained from the basics (sections 3.12 and 7.7).
 - What is and isn't checked about the articles, and what hasn't been measured (sections 7.8 and 7.9).
-- More bug stories, now 25 in total (section 9.2), and more interview questions (section 13).
+- More bug stories, now 29 in total (section 9.2), and more interview questions (section 13).
 - Resume lines and a demo script (section 17).
 - **A tone model trained for this project**: 72.0% to 86.4% (FinBERT) to 89.3% (RoBERTa), with the full story in section 7.6.
 - A check for wrong currencies in summaries (sections 7.3 and 9).
 - A code review with 20 findings, all fixed, including a corrected accuracy (section 9.2, stories 20 to 23).
+- A second review with 12 findings, all fixed, including a page that could freeze the app (section 9.2, stories 26 to 29).
 - Full text from The Economic Times, and a limit on slow pages (section 9.2, stories 22 and 24).
 - Quotes that name what they are about (section 9.2, story 25).
-- 146 automated tests, run by GitHub Actions on every push (section 12).
+- 200 automated tests, run by GitHub Actions on every push (section 12).
 - A Docker image (section 12), the reasons behind it (section 8.1, decision 14) and a resume bullet for both (section 17.1).
 - 95% ranges for the tone model worked out again. The largest change was 0.1 points (section 7.6).
 - **This edition:** architecture diagrams and a table of every component (section 4), strengths, weaknesses and alternatives
@@ -3701,7 +3739,7 @@ benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone
 | 3 December 2026 | Rebuilt pipeline, tests and the first guide |
 | 25 December 2026 | Benchmark, 8-bit model, new news sources, live deployment, redesign as StockN, fine-tuned FinBERT |
 | 26 December 2026 | Fine-tuned RoBERTa replaces FinBERT, currency check, memory fix, a review of the whole code with 20 fixes, full Economic Times articles, clearer quotes, and this extended guide |
-| 27 December 2026 | Automatic tests on GitHub, a Docker image, and all published model scores checked again |
+| 27 December 2026 | Automatic tests on GitHub, a Docker image, all published model scores checked again, and a second code review with 12 fixes |
 
 ---
 
@@ -3809,6 +3847,7 @@ an interviewer would use, and where to find it.
 | Converts BART in a separate program | **Process isolation**, to give memory back | `converted_model_path` |
 | Loads new code without a restart | **Hot reloading**, by clearing the module cache | `refresh.py` |
 | Shows web text without running it | **Output escaping**, which prevents **cross-site scripting (XSS)** | `ui.py` |
+| Uses search patterns whose time grows in line with the text | Protection against **ReDoS** (regular expression denial of service) | `_plain` |
 | Gives up on a page after 15 seconds or 3 MB | A **deadline** and a **size limit**, which protect against slow or endless answers | `_download` |
 | Accepts only http and https links | An **allow-list** | `safe_url` |
 | Fixes the exact RoBERTa version and limits package versions | **Version pinning**, for **reproducibility** | `config.py`, `requirements.txt` |

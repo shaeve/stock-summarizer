@@ -203,7 +203,7 @@ trade-offs, challenges, strengths and weaknesses of the models, interview questi
 | `daily_summary.py`, `save_output.py` | The text report, saving, history |
 | `main.py`, `scheduler.py` | Terminal command, repeated runs |
 | `config.py` | Settings |
-| `tests/` | 146 automated tests with the models replaced by stand-ins |
+| `tests/` | 200 automated tests with the models replaced by stand-ins |
 | `.github/workflows/tests.yml` | Runs the tests, and checks the Docker image, on every push |
 | `Dockerfile`, `.dockerignore` | The Docker image, and which files may go into it |
 
@@ -312,6 +312,9 @@ To test another model, set `SENTIMENT_MODEL` first, for example to `ProsusAI/fin
 | Quotes were cut off, or didn't say who they were about ("Its production fell") | Only clear, complete sentences are quoted, preferably about the headline's subject. Confusing quotes went from 22 of 84 to 4 of 77, checked by hand on 88 live stories |
 | A company search could say "no news" when the search itself had failed | Separate messages for no news, a busy search and pages that can't be opened |
 | Most Economic Times stories were read only as short descriptions | The article text is also taken from the page's JSON-LD: 18 of 20 stories in full, up from 8 |
+| One hostile web page could freeze the app for everybody | The pattern that removes HTML tags no longer slows down on odd pages, and a test with a time limit guards it |
+| Half an emoji in one article could stop the whole briefing | Broken characters are removed from every article |
+| Clear bad news ("shares fell, extending losses") was sometimes left out | The rule looks at the right part of the sentence. On 88 live stories no quote was lost |
 | One slow web page could hold up everybody's briefing | Each page gets at most 15 seconds and 3 MB |
 | A summary could turn "$2.5 million" into "$2.5 billion" | The figure check compares the size word too |
 | A summary gave a price in pounds instead of dollars | A currency check: no false alarms on 177 summaries, and it caught all 42 signs swapped on purpose |
@@ -365,8 +368,8 @@ with its own article:
 
 ### Automatic tests
 
-After every push, [GitHub Actions](https://github.com/shaeve/stock-summarizer/actions) runs all 146 tests on Python 3.11 and 3.14, then builds the Docker image and checks that it
-starts. The tests use stand-ins for the models, so they check the code. The benchmarks above check the models.
+After every push, [GitHub Actions](https://github.com/shaeve/stock-summarizer/actions) runs all 200 tests on Python 3.11 and 3.14, then builds the Docker image, runs the page's
+code in it and checks that it starts. The tests use stand-ins for the models, so they check the code. The benchmarks above check the models.
 
 ## Deploying on Streamlit Community Cloud (free)
 
@@ -395,6 +398,7 @@ What to expect:
 
 ## Known limitations
 
+* Articles that a publisher marks as not free to read are never used in full, only their short description.
 * Full text depends on scraping, which fails on paywalled sites and sites that block programs (the headline and
   description are used instead, and the briefing says so).
 * Company searches cover the last few days only, and a quiet company may have no

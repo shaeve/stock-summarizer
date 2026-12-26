@@ -17,6 +17,7 @@ import json
 import re
 import time
 import xml.etree.ElementTree as ET
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -136,28 +137,44 @@ def _enough(text: str) -> bool:
     return len(strip_boilerplate(text).split()) >= 60
 
 
-def _body_from_data(page_data: list) -> str:
-    """The article text from a page's JSON-LD, the description of itself that a site publishes for
-    programs. Articles marked as not free to read are skipped."""
+def _page_parts(page_data: list) -> list:
+    """The JSON-LD items that describe the page itself: the top level, and what is inside "@graph" or "hasPart"."""
+    parts, waiting = [], deque()
     for raw in page_data:
         try:
-            data = json.loads(raw, strict=False)
-        except ValueError:
+            waiting.append(json.loads(raw, strict=False))
+        except (ValueError, RecursionError):  # not JSON, or nested absurdly deep
             continue
-        for item in data if isinstance(data, list) else [data]:
-            for part in [item, *item.get("@graph", [])] if isinstance(item, dict) else []:
-                if (isinstance(part, dict) and isinstance(part.get("articleBody"), str)
-                        and str(part.get("isAccessibleForFree")).lower() != "false"):
-                    # Paragraphs and headings are often joined without a space: "riskier assets.MSCI Inc. gained",
-                    # "limited impactBank of Japan". (iPhone and eBay have only one small letter in front.)
-                    # Headings in capitals too: "RATESOvernight". Five letters or more, so HDFCBank stays.
-                    text = re.sub(r"(?<=[a-z0-9%)][.!?:])(?=[A-Z])", " ", _plain(part["articleBody"]))
-                    return re.sub(r"\b([a-z]{2,}|[A-Z]{5,})(?=[A-Z][a-z])", r"\1. ", text)
-    return ""
+    while waiting:
+        item = waiting.popleft()
+        if isinstance(item, list):
+            waiting.extend(item)
+        elif isinstance(item, dict):
+            parts.append(item)
+            waiting.extend(item[k] for k in ("@graph", "hasPart") if isinstance(item.get(k), (dict, list)))
+    return parts
+
+
+def _not_free(parts: list) -> bool:
+    """Has the publisher marked this page as not free to read? Written as false, "False", "No" or a schema.org link."""
+    return any(str(p.get("isAccessibleForFree")).lower().rsplit("/", 1)[-1] in ("false", "no") for p in parts)
+
+
+def _body_from_data(parts: list) -> str:
+    """The article text from a page's JSON-LD, the description of itself that a site publishes for programs."""
+    bodies = [p["articleBody"] for p in parts if isinstance(p.get("articleBody"), str)]
+    # Far more than is used, but short enough that no page can keep the cleaning busy.
+    text = _plain(max(bodies, key=len, default="")[: config.MAX_ARTICLE_CHARS * 5])
+    # Paragraphs and headings are often joined without a space: "riskier assets.MSCI Inc. gained",
+    # "limited impactBank of Japan". Four small letters or more, so iPhone, redBus and mmBtu stay whole.
+    # Headings in capitals too: "RATESOvernight", but not HDFCBank, ICICIBank or INDIAMart.
+    text = re.sub(r"(?<=[a-z0-9%)][.!?:])(?=[A-Z])", " ", text)
+    return re.sub(r"\b([a-z]{4,}|[A-Z]{5,}(?!(?:Bank|Mart)\b))(?=[A-Z][a-z])", r"\1. ", text)
 
 
 def fetch_full_article(url: str) -> str:
-    """Scrape the article body, dropping navigation and boilerplate. Returns '' on failure."""
+    """Scrape the article body, dropping navigation and boilerplate. Returns '' on failure, and for
+    articles that the publisher marks as not free to read."""
     if not url:
         return ""
     try:
@@ -167,14 +184,16 @@ def fetch_full_article(url: str) -> str:
         if "charset" not in response.headers.get("content-type", "").lower():
             response.encoding = response.apparent_encoding  # avoid mojibake like "worldâ€™s"
         soup = BeautifulSoup(response.text, "html.parser")
-        page_data = [s.string or "" for s in soup.find_all("script", type="application/ld+json")]
+        parts = _page_parts([s.string or "" for s in soup.find_all("script", type="application/ld+json")])
+        if _not_free(parts):
+            return ""
         for tag in soup(["script", "style", "nav", "footer", "header", "aside", "form"]):
             tag.decompose()
         body = soup.find("article") or soup.find("main") or soup
         good = [p.get_text(" ", strip=True) for p in body.find_all("p")]
         text = " ".join(p for p in good if len(p) > 60)
         if not _enough(text):  # some sites, such as The Economic Times, don't use paragraphs
-            text = _body_from_data(page_data)
+            text = _body_from_data(parts)
         return text[: config.MAX_ARTICLE_CHARS] if _enough(text) else ""
     except Exception as e:
         print(f"  Scraping failed for {url[:60]}: {e}")
@@ -225,7 +244,9 @@ def scrape_items(items: list, via: str) -> list:
 
     articles = []
     for item, body in zip(items, bodies):
-        title = item["title"]
+        # Half an emoji, left where a site cut its text short, would crash the tone model and saving.
+        item = {k: _whole(v) for k, v in item.items()}
+        title, body = item["title"], _whole(body)
         if title == "[Removed]":
             continue
         text = body or f"{title}. {item['blurb']}".strip()
@@ -261,9 +282,14 @@ def _mentions(topic: str, text: str) -> bool:
     return any(any_case or h[0].isupper() for h in hits)
 
 
+def _whole(text: str) -> str:
+    """Text without broken characters that can't be saved."""
+    return text.encode("utf-8", "ignore").decode("utf-8")
+
+
 def _plain(markup: str) -> str:
     """Feed text without HTML tags or entities."""
-    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html.unescape(markup or ""))).strip()
+    return re.sub(r"\s+", " ", re.sub(r"<[^<>]+>", " ", html.unescape(markup or ""))).strip()
 
 
 def parse_feed(xml: bytes, source: str, now: datetime | None = None) -> list:

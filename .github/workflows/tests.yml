@@ -11,8 +11,9 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request replaces the run before it. On main, every push is tested.
 concurrency:
-  group: tests-${{ github.ref }}
+  group: tests-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
 jobs:
@@ -41,8 +42,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: docker build -t stockn .
-      - name: Check that the AI libraries load
-        run: docker run --rm stockn python -c "import ctranslate2, streamlit, torch, transformers"
+      - name: Check that the AI libraries and the model file are there
+        run: docker run --rm stockn python -c "import config, ctranslate2, torch, transformers; open(config.TONE_LAYERS, 'rb')"
+      # The page's code only runs when somebody opens it, so the next step alone would miss a broken app.
+      - name: Run the page's code
+        run: |
+          docker run --rm stockn python -c "
+          from streamlit.testing.v1 import AppTest
+          page = AppTest.from_file('app.py').run(timeout=60)
+          assert not page.exception, page.exception"
       - name: Start it and wait for the page
         run: |
           docker run -d --name stockn -p 8501:8501 stockn
