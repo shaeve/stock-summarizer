@@ -16,7 +16,8 @@ know what happened and what to research next.
 
 **Contents:** [Use it](#use-it) | [Set it up](#set-it-up-on-your-computer) | [Settings](#settings) |
 [Fix common problems](#fix-common-problems) | [How it works](#how-it-works) | [Results](#results) |
-[Put it online](#deploying-on-streamlit-community-cloud-free) | [Limits](#known-limitations)
+[Put it online](#deploying-on-streamlit-community-cloud-free) | [Limits](#known-limitations) |
+[Full report](docs/PROJECT_GUIDE.md)
 
 ## Use it
 
@@ -128,16 +129,39 @@ Never commit `.env` or `.streamlit/secrets.toml`. Both are git-ignored. Colours 
 
 ## How it works
 
+```mermaid
+flowchart LR
+    N["News<br/>RSS feeds, GDELT"] --> F["Fetch<br/>8 pages at a time"]
+    F --> C["Filter<br/>noise and repeats"]
+    C --> B["BART<br/>writes summaries"]
+    C --> T["RoBERTa<br/>scores each sentence"]
+    B --> K["Check figures<br/>and currencies"]
+    T --> I["Mood, sectors,<br/>good and bad facts"]
+    K --> R["Briefing<br/>web page, terminal, files"]
+    I --> R
 ```
-RSS feeds / GDELT / NewsAPI
-  -> fetch the articles in parallel (8 threads, BeautifulSoup)
-  -> filter: notices, opinion, too short, off topic, not financial, near-duplicates
-  -> BART     a short summary of each article (beam search)
-  -> RoBERTa  positive / negative / neutral for each sentence, averaged (headline counts twice)
-  -> insight  net tone, mood, tone by sector, good and bad facts, what to check
-  -> checks   ROUGE against the source, figures found in the article, rewording
-  -> saved as Markdown and JSON, and shown in the app
-```
+
+1. **Fetch** up to 30 recent stories and download their pages.
+2. **Filter** out notices, opinion, off-topic stories and repeats. Up to 12 stay.
+3. **Summarise** each story with BART, and score the tone of every sentence with RoBERTa. The headline counts twice.
+4. **Check** each summary against its own article.
+5. **Combine** the scores into a mood, a tone for each sector, and the clearest facts on both sides.
+
+### Why it was built this way
+
+| Decision | Main alternative | Why |
+|---|---|---|
+| BART for summaries | Copying the first three sentences | Higher on all three ROUGE scores |
+| Fine-tuned RoBERTa for tone | Ready-made FinBERT | 89.6% against 72.5% accuracy |
+| BART in 8 bits | Full-size BART | 0.7 GB instead of 2.3 GB, with the same quality |
+| RSS feeds and GDELT | NewsAPI | No key, and NewsAPI's free plan doesn't allow public apps |
+| Written filter rules | A trained filter | Needs no labelled data, and can say why a story was dropped |
+| Quotes from both sides | A buy or sell signal | A quote can be checked. A signal would be a guess |
+
+The [project guide](docs/PROJECT_GUIDE.md) has the full report: diagrams of every part, the other options for each decision,
+trade-offs, challenges, strengths and weaknesses of the models, and interview questions.
+
+### The files
 
 | File | Role |
 |---|---|
@@ -160,8 +184,6 @@ RSS feeds / GDELT / NewsAPI
 | `main.py`, `scheduler.py` | Terminal command, repeated runs |
 | `config.py` | Settings |
 | `tests/` | Automated tests with the models replaced by stand-ins |
-
-The [project guide](docs/PROJECT_GUIDE.md) explains all of this in depth.
 
 ## Results
 

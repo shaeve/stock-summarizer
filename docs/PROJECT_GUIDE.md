@@ -3,14 +3,23 @@
 **Live app:** <https://stockn.streamlit.app/>
 **Code:** <https://github.com/shaeve/stock-summarizer>
 
-*Updated 25 December 2026. StockN was called "AI Stock News Summariser" before this version.*
+*Updated 26 December 2026. StockN was called "AI Stock News Summariser" in the first edition.*
 
-This guide explains the project from the ground up: the problem, the deep-learning
-ideas behind it, every file and function, why each design decision was made, how
-the results are measured, and the questions you are likely to be asked about it.
-Read it in order the first time; later, use the table of contents to jump around. If you
-read the earlier version, start with [section 18](#18-what-changed-since-the-earlier-guide): it lists what is new and
-what was corrected.
+This guide is the full report on the project: the problem, the deep-learning ideas behind it, how every part works and connects,
+what was done and why, which other options existed, what went wrong, how the results are measured, and the questions you're
+likely to be asked.
+
+| If you want | Read |
+|---|---|
+| A quick overview | Sections 1 and 2 |
+| How everything fits together, with diagrams | Section 4 |
+| Why each model was chosen, and its weak points | Section 3.13 |
+| Decisions, other options and trade-offs | Section 8 |
+| Challenges and bugs | Section 9 |
+| Results and what they mean | Sections 7 and 10 |
+| The story from start to finish | Section 18 |
+| Interview practice and resume lines | Sections 13 and 17 |
+| How to use the app | Section 15 |
 
 ---
 
@@ -31,21 +40,30 @@ what was corrected.
    - 3.10 BERT, FinBERT and RoBERTa
    - 3.11 How text is generated: greedy and beam search
    - 3.12 Quantisation: making a model smaller
+   - [3.13 The models compared: strengths, weaknesses and alternatives](#313-the-models-compared-strengths-weaknesses-and-alternatives)
 4. [Architecture: the whole pipeline](#4-architecture-the-whole-pipeline)
+   - [4.1 The big picture](#41-the-big-picture)
+   - [4.3 Every component: what it does and what it connects to](#43-every-component-what-it-does-and-what-it-connects-to)
+   - [4.5 From click to briefing](#45-from-click-to-briefing)
+   - [4.7 What happens when something fails](#47-what-happens-when-something-fails)
+   - [4.8 How the tone model was made](#48-how-the-tone-model-was-made)
+   - [4.10 Why this shape, and what else was possible](#410-why-this-shape-and-what-else-was-possible)
 5. [File-by-file, function-by-function](#5-file-by-file-function-by-function)
 6. [Following one article through the pipeline](#6-following-one-article-through-the-pipeline)
 7. [Evaluation: what every number means](#7-evaluation-what-every-number-means)
 8. [Engineering decisions and why](#8-engineering-decisions-and-why)
-9. [Bugs found and fixed (good interview stories)](#9-bugs-found-and-fixed-good-interview-stories)
+   - [8.1 The big decisions, with the other options](#81-the-big-decisions)
+   - [8.3 The main trade-offs in one table](#83-the-main-trade-offs-in-one-table)
+9. [Challenges faced, and bugs found and fixed](#9-challenges-faced-and-bugs-found-and-fixed)
 10. [Real results](#10-real-results)
-11. [Limitations and future work](#11-limitations-and-future-work)
+11. [Advantages, limitations and future work](#11-advantages-limitations-and-future-work)
 12. [Running, testing and deploying](#12-running-testing-and-deploying)
 13. [Question bank: questions you might be asked, with answers](#13-question-bank)
 14. [Glossary](#14-glossary)
 15. [Using the app: a guide for visitors](#15-using-the-app-a-guide-for-visitors)
 16. [The design of the web page](#16-the-design-of-the-web-page)
 17. [Presenting the project](#17-presenting-the-project)
-18. [What changed since the earlier guide](#18-what-changed-since-the-earlier-guide)
+18. [The story of the project: what was done and why](#18-the-story-of-the-project-what-was-done-and-why)
 
 ---
 
@@ -111,6 +129,19 @@ wants three things quickly:
 
 The project answers (1) with BART, (2) with a fine-tuned RoBERTa plus aggregation logic, and
 (3) with the evaluation checks, especially the number-faithfulness check.
+
+**Who it's for:** someone who follows the market and wants to know what happened, and what to look into next, without reading
+thirty articles.
+
+**What it had to do, and what it was not allowed to do:**
+
+| Goal | How it shaped the project |
+|---|---|
+| Work for anyone, free, with no account | News sources without keys, models small enough for a free host |
+| Be checkable | Links to every source, quotes instead of generated advice, figure and currency checks |
+| Be explainable by a student | Written rules, one file per job, tone metrics worked out by hand in the code |
+| Say what it doesn't know | Warnings, sample-data notices, a page of limits |
+| **Not** predict prices or give advice | No buy or sell signal anywhere |
 
 ---
 
@@ -446,9 +477,102 @@ and full-precision models score the same on the benchmark within noise (section 
 **CTranslate2** is the engine that runs the 8-bit model. It is written in C++ for running transformers on
 ordinary processors.
 
+### 3.13 The models compared: strengths, weaknesses and alternatives
+
+"Tested" below means it was measured in this project. The rest were compared on paper: from what their authors published, their size
+and their licence. If an interviewer asks, say which is which.
+
+#### BART (`facebook/bart-large-cnn`), the summary model
+
+| Advantages | Disadvantages |
+|---|---|
+| Already trained to summarise news, so no training needed | Can invent or change details, such as turning dollars into pounds |
+| Reads the whole text both ways, then writes fluent sentences | Large: about 400 million weights, 2.3 GB of memory before shrinking |
+| Beats copying the first three sentences on all three ROUGE scores | Reads at most 1,024 tokens, so the end of a long article is lost |
+| Gives the same summary every time (beam search, no randomness) | Mostly copies and trims: only about 4-5% new word pairs on live news |
+| Free to use, even commercially (MIT) | Learned from CNN and Daily Mail, not from financial or Indian news |
+| Runs on an ordinary processor in 8 bits, about 1.5 s a story on the host | Handles one article at a time, so it can't combine several stories |
+
+| Alternative | Why it's tempting | Why BART was kept | Tested? |
+|---|---|---|---|
+| Lead-3 (copy three sentences) | Free, instant, never invents | Lower ROUGE and longer summaries | **Yes**: 0.405 against 0.442 |
+| Full-precision BART | The original weights | Three times the memory, same scores | **Yes**: 0.445 against 0.442, within noise |
+| DistilBART | Smaller and faster | A different model that would need checking again. 8 bits solved the memory problem | No |
+| PEGASUS | Designed for summarising; published scores close to BART's | Larger, with no clear gain to justify it | No |
+| T5 | One model for many tasks | General-purpose; the news version of BART is ready for this exact job | No |
+| Longformer or LED | Reads much longer articles | News puts the main facts first, so 1,024 tokens usually cover them | No |
+| A large language model | Better writing, follows instructions | Too big for a free host, or a paid service with a key. It can invent things too | No |
+
+#### RoBERTa (`FacebookAI/roberta-base`, fine-tuned here), the tone model
+
+| Advantages | Disadvantages |
+|---|---|
+| Most accurate of the three versions tested: 89.6% | Trained on short posts, while the app reads news sentences |
+| Rarely swaps good and bad news: 0.8% of posts | Misses about 18% of the positive and negative posts, mostly by calling them neutral |
+| Its confidence means something: 96.9% right when over 90% sure | Scores are often extreme, close to +1 or -1 |
+| Small enough to score a whole briefing in seconds | Unsure when a rising number is bad news, such as inflation |
+| MIT licence, for the model and the training posts | One score per sentence, not one for each company mentioned in it |
+| Only the trained 86 MB is stored in the project | Works only with the exact version of RoBERTa it was trained on, so that is fixed in `config.py` |
+
+| Alternative | Why it's tempting | Why it wasn't kept | Tested? |
+|---|---|---|---|
+| FinBERT, ready-made | Made for finance, no training | 72.5% on the test posts | **Yes** |
+| FinBERT, fine-tuned | Knows finance before training starts | 86.3%, 3.3 points lower, and its licence is non-commercial | **Yes** |
+| Word lists (VADER, Loughran-McDonald) | Tiny, and easy to explain | They count words and miss context such as "losses narrowed" | No |
+| DeBERTa | Often a little more accurate than RoBERTa | Slower, and harder to train on a laptop | No |
+| RoBERTa-large | More capacity | About three times the size, too much next to BART on a 2.7 GB host | No |
+| A large language model | No training needed | Slow or paid, and its confidence is harder to read | No |
+
+#### Why two models and not one
+
+Summarising means **writing** and tone means **choosing** one of three labels. BART has a part that writes (the decoder), and RoBERTa
+doesn't. RoBERTa is smaller, quick to run on many sentences at once, and gives a clear probability for each label. Two
+specialists can also be tested and replaced separately. That's how the tone model was changed twice without touching the summaries.
+
 ---
 
 ## 4. Architecture: the whole pipeline
+
+### 4.1 The big picture
+
+StockN has three groups of parts. The first runs every time somebody asks for a briefing. The second runs on a developer's
+laptop, to train and test the models. The third is the hosting.
+
+```mermaid
+flowchart LR
+    subgraph OUT["Outside services"]
+        RSS["RSS feeds<br/>5 news sites"]
+        GD["GDELT<br/>news index"]
+        HF["Hugging Face<br/>BART and RoBERTa"]
+    end
+    subgraph APP["StockN, running on one server"]
+        FE["Fetch"] --> FI["Filter"]
+        FI --> SU["Summarise<br/>BART"]
+        FI --> TO["Score tone<br/>RoBERTa"]
+        SU --> CH["Check summaries"]
+        TO --> IN["Work out mood,<br/>sectors and facts"]
+        CH --> RE["One report"]
+        IN --> RE
+    end
+    subgraph SEE["Where the report appears"]
+        WEB["Web page"]
+        CLI["Terminal"]
+        FILES["Saved files"]
+    end
+    RSS --> FE
+    GD --> FE
+    HF -. "first start only" .-> SU
+    HF -. "first start only" .-> TO
+    RE --> WEB
+    RE --> CLI
+    RE --> FILES
+```
+
+**The key idea:** there is exactly **one pipeline** (`pipeline.py`). The web page, the terminal command and the scheduler all
+call it, so they can never disagree. Before the rebuild, `app.py` had its own copy of the model
+code, so a fix in one place could be missed in the other.
+
+### 4.2 The pipeline in detail
 
 ```
                     ┌──────────────────────────────┐
@@ -496,14 +620,192 @@ ordinary processors.
    main.py (CLI)           scheduler.py (repeats main.py)      ui.py: styles, pieces, charts
 ```
 
-**Key architectural idea:** there is exactly **one pipeline** (`pipeline.py`).
-The CLI, the scheduler and the web app all call it, so they can never disagree.
-(Before the refactor, `app.py` had its own copy of the model code.)
+BART and RoBERTa don't talk to each other. Both read the same cleaned article. The tone is worked out from the article, never
+from the summary, so a bad summary can't change the mood. The diagram shows them side by side because neither needs the other.
+In the code they run one after the other, because running both at once would need more processor power and memory than the
+free host has.
 
-**The data unit is a dict per article.** It starts with
-`{title, source, url, published_at, text, scraped, mock, via}` and the pipeline adds
-`summary, summary_method, sentiment, sectors, eval`. Keeping the headline and link
-attached is what lets the UI show clickable headlines.
+### 4.3 Every component: what it does and what it connects to
+
+**Used in every briefing**
+
+| Component | Its job | Gets | Gives | Talks to |
+|---|---|---|---|---|
+| `app.py` | The web page: form, progress bar, five tabs | The visitor's request | A finished page | `pipeline`, `ui`, `web_helpers`, `save_output` |
+| `ui.py` | Styles, HTML pieces, charts | Report data | HTML and charts | `insight` (story order), `web_helpers` (safe links) |
+| `web_helpers.py` | Safe display, 15-minute report store, the lock | Text, links, reports | Safe text, stored reports | Used by `app` and `ui` |
+| `refresh.py` | Loads new code after an update | File times and sizes | Clean modules, freed memory | Called first by `app` |
+| `main.py` | The terminal command | Options such as `--topic` | A printed report | `pipeline`, `save_output` |
+| `scheduler.py` | Repeats the terminal command | Hours, number of runs | A report each time | `main` |
+| `pipeline.py` | Runs the stages in order, times them | Topic and limits | One report dict | All the stages below |
+| `fetch_news.py` | Finds stories, downloads the pages | Topic | Article dicts | RSS, GDELT, NewsAPI, news sites |
+| `preprocess.py` | Cleans, filters, removes repeats | Raw articles | Clean articles, count for each reason | Used by `pipeline`, `fetch_news`, `summarizer`, `sentiment` |
+| `summarizer.py` | One summary for each article | Clean text | Summary and how it was made | BART, `evaluation` (currency check) |
+| `convert_model.py` | Shrinks BART to 8 bits, once | Original BART | 8-bit BART on disk | Started by `summarizer` as a separate process |
+| `sentiment.py` | Tone of each sentence and article | Clean articles | Label, confidence, score, quotable sentences | RoBERTa, `model/` |
+| `insight.py` | Mood, sectors, good and bad facts, warnings | Tone scores | The insight part of the report | Used by `pipeline`, `app`, `ui`, `daily_summary` |
+| `evaluation.py` | ROUGE, figure and currency checks | Article and summary | Scores and flags | Used by `pipeline`, `summarizer`, `benchmark` |
+| `daily_summary.py` | Turns the report into text | Report dict | Markdown | `insight` |
+| `save_output.py` | Saves reports, reads old ones | Report, Markdown | `.md` and `.json` files | The disk |
+| `config.py` | Every setting in one place | `.env` or environment | Values | Read by almost everything |
+
+**Used only in development**
+
+| Component | Its job |
+|---|---|
+| `train_tone.py` | Cleans the training posts, fine-tunes RoBERTa, saves the trained layers to `model/` |
+| `benchmark_tone.py` | Measures tone accuracy on 2,388 posts labelled by people |
+| `benchmark.py` | Measures BART against human-written summaries and Lead-3 |
+| `tests/` | 72 automated tests, with the big models replaced by stand-ins |
+
+### 4.4 How the files depend on each other
+
+An arrow means "uses".
+
+```mermaid
+flowchart TD
+    app["app.py"] --> pipeline
+    app --> ui["ui.py"]
+    app --> web["web_helpers.py"]
+    app --> refresh["refresh.py"]
+    scheduler["scheduler.py"] --> main["main.py"]
+    main --> pipeline["pipeline.py"]
+    app --> output["daily_summary.py<br/>save_output.py"]
+    main --> output
+    ui --> insight
+    ui --> web
+    output --> insight
+    pipeline --> fetch["fetch_news.py"]
+    pipeline --> pre["preprocess.py"]
+    pipeline --> summ["summarizer.py"]
+    pipeline --> sent["sentiment.py"]
+    pipeline --> insight["insight.py"]
+    pipeline --> evalu["evaluation.py"]
+    fetch --> pre
+    summ --> pre
+    summ --> evalu
+    sent --> pre
+```
+
+`config.py` is left out, because nearly every file reads it. Two things to notice:
+
+- **The arrows only go one way.** No file depends on something that depends on it, so each can be understood and tested alone.
+- **The pipeline knows nothing about the web page.** It only reports progress through a function it is given. That's why
+  the same code runs in a terminal.
+
+### 4.5 From click to briefing
+
+```mermaid
+sequenceDiagram
+    actor V as Visitor
+    participant A as app.py
+    participant S as Report store
+    participant P as pipeline.py
+    participant N as News sites
+    participant M as BART and RoBERTa
+    V->>A: "Nvidia", Get the briefing
+    A->>A: Load the models (first time only)
+    A->>S: Is there a report under 15 minutes old?
+    alt Yes
+        S-->>A: Saved report
+    else No
+        A->>S: Take the lock (one report at a time)
+        A->>P: run_pipeline("Nvidia")
+        P->>N: Read the feeds, then download pages, 8 at a time
+        N-->>P: Up to 30 articles
+        P->>P: Filter, keep up to 12
+        P->>M: Summarise each article
+        M-->>P: Summaries
+        P->>M: Score every sentence
+        M-->>P: Tone
+        P->>P: Check the summaries, work out the mood
+        P-->>A: Report
+        A->>S: Keep it for 15 minutes
+    end
+    A-->>V: The briefing
+```
+
+The app looks in the store **twice**: before waiting for the lock, and again after getting it. Someone else may have built
+the same report during the wait, and then there's no need to build it again.
+
+### 4.6 How an article grows
+
+Each article is one Python dict. It keeps its headline and link all the way, which is why every summary can link to its source.
+
+```mermaid
+flowchart LR
+    A["<b>Fetched</b><br/>title, source, url,<br/>published_at, text,<br/>scraped, mock, via"]
+    B["<b>Summarised</b><br/>+ summary<br/>+ summary_method"]
+    C["<b>Scored</b><br/>+ sentiment<br/>+ sectors"]
+    D["<b>Checked</b><br/>+ eval"]
+    A --> B --> C --> D
+```
+
+### 4.7 What happens when something fails
+
+A public app meets every kind of failure sooner or later. Each one has a planned answer, so one problem doesn't take down the page.
+
+| What fails | What StockN does | What the reader sees |
+|---|---|---|
+| One news feed | Skips it and uses the others | Nothing unusual |
+| A page can't be downloaded, or has a paywall | Uses the headline and short description | A warning under "Check these yourself" |
+| GDELT says "too many requests" | Waits 8 seconds, then 12, then gives up | Fewer stories |
+| Every source, for a whole-market briefing | Uses the 10 sample articles | A clear message that these are samples |
+| Every source, for a company search | Shows nothing | A message. Tesla news for a Reliance search would mislead |
+| BART crashes or writes nothing | Uses the article's first two sentences | A note |
+| BART changes a currency | Drops the summary, uses the article's first two sentences | A note |
+| BART writes a figure that isn't in the article | Keeps the summary, flags the figure | A warning |
+| The trained layers don't fit the model | Stops with an error, because the scores would be random | "Please try again" |
+| Anything else | Writes the reason to the server log | "The report could not be built" |
+
+The pattern: **carry on when the result is still honest, say so when it's weaker, and stop when it would be wrong.**
+
+### 4.8 How the tone model was made
+
+This happens on a laptop, before the app runs. The app only uses the result.
+
+```mermaid
+flowchart TD
+    T["Training file<br/>9,543 posts"] --> C["Remove repeats, test posts<br/>and near-copies"]
+    X["Test file<br/>2,388 posts"] -. "used to find copies" .-> C
+    C --> K["9,240 posts"]
+    K --> TR["8,320 to train on"]
+    K --> HO["920 held back"]
+    R["RoBERTa-base<br/>lower 6 layers frozen"] --> F["Train the top 6 layers<br/>and a classifier, 5 rounds"]
+    TR --> F
+    F --> P["Pick the best round"]
+    HO --> P
+    P --> S["Save the trained part<br/>86 MB file in model/"]
+    S --> E["Test once: 89.6%"]
+    X --> E
+    S --> APP["Used by the app"]
+```
+
+The test file touches training in only one place: to find copies that must be **removed**. The model never learns from it, and
+it isn't used to pick the best round.
+
+### 4.9 How it is deployed
+
+```mermaid
+flowchart LR
+    DEV["Laptop<br/>code, tests, training"] -- "git push" --> GH["GitHub<br/>main branch"]
+    GH -- "noticed automatically" --> ST["Streamlit Community Cloud<br/>about 2.7 GB of memory"]
+    HF["Hugging Face"] -- "about 2 GB, first start" --> ST
+    ST --> V["Visitors<br/>stockn.streamlit.app"]
+```
+
+On its first start the server installs the packages, downloads the models and shrinks BART to 8 bits. After that everything stays
+in memory until the app goes to sleep. There is no database, no paid service and no secret key.
+
+### 4.10 Why this shape, and what else was possible
+
+| Shape | Good | Bad | Decision |
+|---|---|---|---|
+| **One program, one pipeline** | Simple, free to host, easy to test | Everything shares one machine | **Chosen.** Right for one developer and a few visitors |
+| Separate services for fetching, models and page | Each can grow or fail alone | More to build, run and pay for | Too heavy for this size |
+| A queue with background workers | Handles many visitors at once | Needs a queue, a worker and a database | The next step if it became popular |
+| A scheduled job that prepares one briefing each morning | Instant for visitors | No company searches, and news gets old | Partly there: `scheduler.py` does it locally |
+| Sending articles to a paid AI service | Small server, strong models | Costs money for each use, needs a secret key, and gives less control | Rejected: the aim was to run and improve the models myself |
 
 ---
 
@@ -1232,7 +1534,7 @@ Notice it dropped the middle sentence and shortened the first: compression with
 light rewriting.
 
 **4. Sentiment:** the headline (weight 2) and 3 sentences go through the tone model; the
-averaged result was **POSITIVE, 69% confidence**.
+averaged result was **POSITIVE, 99% confidence**. (The first model, FinBERT, gave 69%.)
 
 **5. Sectors:** "tesla", "ev", "deliveries" → **Auto & EV**.
 
@@ -1502,6 +1804,145 @@ Saying this before you're asked is a strength. It shows you know what your numbe
 
 ## 8. Engineering decisions and why
 
+Every choice has a cost. Section 8.1 covers the big decisions with the other options, 8.2 lists the smaller ones, and 8.3
+puts the main trade-offs in one table. The models have their own comparison in
+[section 3.13](#313-the-models-compared-strengths-weaknesses-and-alternatives).
+
+"Tested" means both options were run and measured. Otherwise the choice was made by reasoning, and that is said openly.
+
+### 8.1 The big decisions
+
+#### 1. Where should the news come from?
+
+| Option | For | Against |
+|---|---|---|
+| **RSS feeds, plus GDELT for companies** | Free, no key, already business news | Covers only a few days; GDELT is slow and limits requests |
+| NewsAPI | One simple search over many sites | The free plan is for development only, runs a day late and cuts the text short |
+| Paid financial feeds | Fast, complete, reliable | Far too expensive for a student project |
+| Copying whole websites | Any site you like | Fragile, and often against a site's rules |
+
+**Chosen:** RSS and GDELT. NewsAPI worked on a laptop, but its free plan doesn't allow a public app, so staying with it meant
+never going online. **The cost:** a quiet company may return nothing.
+
+#### 2. How should bad articles be filtered out?
+
+| Option | For | Against |
+|---|---|---|
+| **Written rules** | Instant, needs no labelled data, and can say why each article was dropped | Misses unusual wording; needs care |
+| A trained classifier | Learns patterns nobody thought of | Needs hundreds of labelled articles that don't exist yet |
+| Ask a large model | Understands meaning | Slow or paid, for a job rules mostly handle |
+
+**Chosen:** rules. The **Left out** page shows how many articles each rule dropped. **The cost:** how often the rules are
+wrong hasn't been measured.
+
+#### 3. How should repeats be found?
+
+| Option | For | Against |
+|---|---|---|
+| Same link or same headline | Simplest | Misses copies with a small edit |
+| **Overlap of 3-word groups (Jaccard)** | Catches lightly edited copies, no model needed | Misses a story that was fully rewritten |
+| Sentence embeddings | Catches rewritten stories | A third model in memory, on a host that is nearly full |
+
+**Chosen:** word overlap at 50%. **The cost:** two sites that write up the same event in their own words both appear.
+
+#### 4. How can BART fit on a free server?
+
+BART and the tone model needed about 2.9 GB. The host allows about 2.7 GB.
+
+| Option | For | Against | Tested? |
+|---|---|---|---|
+| **8-bit BART with CTranslate2** | 0.7 GB, faster, same model | One more tool, and a conversion step | **Yes**: same ROUGE within noise |
+| 8-bit BART with PyTorch | No new tool | Wrote nonsense | **Yes**: rejected |
+| DistilBART | Smaller | Another model to check from the start | No |
+| Pay for a bigger server | No work | A monthly bill for a student project | No |
+
+**Chosen:** CTranslate2. **The cost:** the first start takes longer, because BART is converted once.
+
+#### 5. Which tone model, and was training worth it?
+
+| Step | Accuracy | What it cost |
+|---|---|---|
+| Ready-made FinBERT | 72.5% | Nothing |
+| Fine-tune FinBERT's top 4 layers | 86.3% | About 20 minutes of training |
+| **Fine-tune RoBERTa's top 6 layers** | **89.6%** | About 90 minutes of training |
+
+**Chosen:** RoBERTa. It was also the only one of the three with a licence that allows any use. **The cost:** an 86 MB file in the
+project that must match one exact version of RoBERTa.
+
+#### 6. How much of the model should be trained?
+
+| Option | For | Against |
+|---|---|---|
+| Only the new classifier | Very quick | The layers below stay general and can't adapt to finance posts |
+| **The top 6 of 12 layers** | Learns the task; the frozen half runs only once per post, which saves hours | The lower layers can't improve |
+| All 12 layers | The most freedom | Much slower without a graphics card, and easier to overfit |
+| LoRA (small add-on weights) | A tiny file | One more library, and little saving here, because the lower half is already skipped |
+
+**Chosen:** the top 6, because it could be finished on a laptop. The other amounts weren't tested, so 6 isn't proven to be the best number.
+
+#### 7. Where should the trained layers be stored?
+
+| Option | For | Against |
+|---|---|---|
+| **In the GitHub project, trained layers only** | One place, nothing to sign up for, always matches the code | Must stay under GitHub's 100 MB limit for a file |
+| The whole model in the project | Simple to load | About 500 MB, which GitHub refuses |
+| Git LFS | Handles large files | Has its own limits, and an extra tool for anyone who copies the project |
+| Hugging Face | Made for models | A second account and a second place to keep in step |
+
+**Chosen:** only the layers that changed, in half precision: 86 MB. Tested again after saving: the same 2,388 answers.
+
+#### 8. Score the whole article, or sentence by sentence?
+
+| Option | For | Against |
+|---|---|---|
+| The whole article at once | One run for each story | Cut off at 512 tokens, hides mixed news, and unlike the short training posts |
+| Only the headline | Fast | Headlines can be vague or exaggerated |
+| **Each sentence, then a weighted average** | Fits the training data, shows disagreement, and gives sentences to quote | More work, and treats sentences as if they were unrelated |
+
+**Chosen:** sentences, with the headline counted twice. This choice is what makes the tone chart and **Before you decide**
+possible. **The cost:** the weight of 2 was chosen by judgement, not tuned.
+
+#### 9. How should summaries be judged when nobody has written the right answer?
+
+| Option | For | Against |
+|---|---|---|
+| ROUGE against the article only | Works on live news | Measures copying, not quality |
+| **A separate test set with human summaries, plus fact checks on live news** | An honest score, and protection for readers | The test set isn't the same kind of news as the app's |
+| People rating summaries | The best answer | Takes many hours and several people |
+| Another AI as judge | Checks meaning | Expensive, and the judge can be wrong as well |
+
+**Chosen:** the second. **The cost:** no quality score for today's live news, and the guide says so.
+
+#### 10. A wrong currency: warn the reader, or replace the summary?
+
+A figure that isn't in the article gets a **warning**, because it may be harmless, such as a rounded number. A price in the wrong
+currency is **always** wrong, so the summary is **replaced** by the article's own sentences. Repairing it automatically was the
+third option. That was rejected, because a summary that got one detail wrong may have others.
+
+#### 11. Which tool should build the web page?
+
+| Option | For | Against |
+|---|---|---|
+| **Streamlit** | Python only, free hosting, quick to build | Reruns the whole script on each click; hard to style |
+| Gradio | Very quick for one model | Made for demos, less control over a full page |
+| Flask or FastAPI with React | Complete control | A second language and far more work |
+
+**Chosen:** Streamlit, with custom HTML and CSS (`ui.py`) for the parts it can't style. **The cost:** the custom styling can break when
+Streamlit changes.
+
+#### 12. Save reports in files or a database?
+
+**Chosen:** plain Markdown and JSON files. There's one writer and few reports, and files can be opened by anyone. **The cost:**
+the free host deletes them on every restart, so the trend chart starts again. A small online database is the fix if history
+becomes important.
+
+#### 13. Should it say "buy" or "sell"?
+
+**Chosen:** no. Nothing in this project shows that news tone predicts prices, so a signal would be a guess that looks like a fact.
+It shows evidence for both sides instead. **The cost:** some visitors want a direct answer and won't get one.
+
+### 8.2 Smaller decisions
+
 | Decision | Why |
 |---|---|
 | Fetch 30, expect ~10 | Filtering legitimately removes half or more; asking for 5 (as early versions did) left only 3 |
@@ -1537,9 +1978,67 @@ Saying this before you're asked is a strength. It shows you know what your numbe
 | Secrets in `.env` / `secrets.toml`, git-ignored | Keys must never be in source code |
 | Disclaimer everywhere | It summarises tone; it doesn't advise |
 
+### 8.3 The main trade-offs in one table
+
+| What was gained | What was given up |
+|---|---|
+| Free hosting for everyone | Slow first start, sleeps when unused, history is lost |
+| No key and no cost for news | Fewer sources, and only the last few days |
+| Small memory with 8-bit weights | A conversion step, and tiny differences in wording |
+| Higher tone accuracy | An 86 MB file, and dependence on one version of RoBERTa |
+| Rules that explain themselves | Mistakes on wording the rules don't know |
+| Quotes that can be checked | They can be less smooth than written advice |
+| One report at a time, so memory is safe | Visitors sometimes wait for each other |
+| 12 stories in one to two minutes | Other stories that passed the filter aren't summarised |
+| Honest limits in the app | It looks less impressive than apps that promise predictions |
+
 ---
 
-## 9. Bugs found and fixed (good interview stories)
+## 9. Challenges faced, and bugs found and fixed
+
+### 9.1 The main challenges
+
+These took thought, not just a corrected line. Each follows the same order: the problem, what was done, and what it taught.
+
+**1. Live news is messy.** The models worked on clean samples straight away. Real feeds brought crypto, celebrities, legal notices,
+cookie banners and five copies of one story. *Done:* a filter with six kinds of check, tuned on real runs. *Lesson:* good input
+matters more than a clever model.
+
+**2. There's no right answer to compare live summaries with.** Early ROUGE scores compared a summary with its own article, which
+mostly measures copying. *Done:* a separate benchmark with human-written summaries, and fact checks for live news.
+*Lesson:* know exactly what a number measures before quoting it.
+
+**3. Was BART's lead luck?** 63 articles is a small test. *Done:* a paired bootstrap, which showed the whole range above zero on all
+three scores. *Lesson:* a score without a range is only half an answer.
+
+**4. The models didn't fit on a free server.** *Done:* four things together: 8-bit BART, the CPU-only version of PyTorch, one report at a
+time, and a full rehearsal inside the host's limits. *Lesson:* limits can be tested at home before they fail in public.
+
+**5. The news source wasn't allowed online.** NewsAPI's free plan forbids public apps. *Done:* rewrote the fetching around RSS
+and GDELT, which need no key. *Lesson:* read the terms before building on a service.
+
+**6. The tone model scored only 72.5%.** *Done:* studied the mistakes, found that short posts differ from the formal
+sentences FinBERT had learned, and fine-tuned. *Lesson:* look at the errors before changing anything.
+
+**7. Some exam questions were in the study material.** 53 test posts were also in the training file. *Done:* removed them
+and their near-copies before training. *Lesson:* check for leakage first, because it makes a bad model look good.
+
+**8. Training without a graphics card.** *Done:* froze the lower layers and ran them once per post, then grouped posts of similar
+length. RoBERTa's training took about 90 minutes. *Lesson:* a smart setup can replace expensive hardware.
+
+**9. More training stopped helping.** FinBERT levelled off, and later rounds made it worse. *Done:* changed the base model instead
+of training longer. *Lesson:* know when a method has reached its limit.
+
+**10. Updating a live app is harder than starting one.** The server mixed new and old files, then held two sets of models. *Done:*
+`refresh.py`, tested by rehearsing a real update. *Lesson:* test the update, not only the finished version.
+
+**11. Helping people decide without giving advice.** *Done:* **Before you decide**, which quotes both sides and lists what to check.
+*Lesson:* showing evidence is safer, and more useful, than giving a verdict nobody can check.
+
+**12. A design people trust.** Two designs were rejected, one for looking generic and one for its handwriting font. *Done:* a
+preview was approved first and only then built. *Lesson:* agree on a picture before writing the code.
+
+### 9.2 Bugs found and fixed (good interview stories)
 
 Interviewers love "tell me about a bug you found". These are real ones from this
 project.
@@ -1629,7 +2128,7 @@ how you prevented it coming back (a test)**.
 
 These are from full-precision BART. With the 8-bit model the app now uses, the same samples give ROUGE-1/2/L
 0.797 / 0.773 / 0.797, novel bigrams 2% and compression 67%. The mood and sector scores are identical, because
-The tone model reads the articles, not the summaries.
+the tone model reads the articles, not the summaries.
 
 **The live app on Streamlit's servers (24 December 2026):**
 
@@ -1701,9 +2200,21 @@ Caveats to say out loud:
 
 ---
 
-## 11. Limitations and future work
+## 11. Advantages, limitations and future work
 
-**Limitations (say these honestly when asked):**
+### 11.1 Advantages and disadvantages of the whole system
+
+| Advantages | Disadvantages |
+|---|---|
+| Turns up to 30 articles into one page in one to two minutes | Reads only what its feeds and open pages provide |
+| Shows good and bad news side by side | Can still quote a sentence the model misread |
+| Every claim links to its source | You still need to open the source for anything important |
+| Both models were tested against answers written by people | Those tests aren't live news, so live quality is only partly known |
+| Free, with no key or account | The free host sleeps, and is slow to wake |
+| The same code runs online, in a terminal or on a schedule | One report at a time, so it isn't ready for many visitors |
+| Every rule and score can be explained | Rules need updating by hand when wording changes |
+
+### 11.2 Limitations (say these honestly when asked)
 
 - No reference summaries for live news, so the app's ROUGE is only a sanity check. The
   reference-based benchmark uses 63 CNN/DailyMail articles, not live news.
@@ -1723,7 +2234,7 @@ Caveats to say out loud:
 - Each article is summarised separately; there's no single combined summary
   across all articles.
 
-**Future work (good answers to "how would you improve it?"):**
+### 11.3 Future work (good answers to "how would you improve it?")
 
 1. **Fine-tune** BART (or PEGASUS/T5) on a financial summarisation dataset to make
    it finance-aware, and show loss curves and before/after ROUGE.
@@ -1739,6 +2250,19 @@ Caveats to say out loud:
 8. **Human evaluation:** rate summaries for accuracy and usefulness; hand-label
    whole articles to measure the accuracy of the article tone score.
 9. **Price overlay:** show tone next to the index move (as context, not prediction).
+
+### 11.4 Responsible use: risks and how they are handled
+
+| Risk | What is done about it | What remains |
+|---|---|---|
+| Someone trades because of a "positive" label | No buy or sell wording, disclaimers, "Check these yourself" | A reader can still ignore the warnings |
+| A summary says something false | Figure and currency checks, a link to the source | Wrong names or claims aren't caught |
+| The news itself is one-sided | One story is taken from each feed in turn | Five feeds, mostly Indian and American, aren't the whole world |
+| The model has learned a bias | Tested label by label, not only overall | Not tested for bias towards particular companies or countries |
+| Publishers' rights | Short extracts and links, never whole articles | RSS is for personal use, so a paid product would need permission |
+| Visitors' privacy | No accounts and no names. Reports are kept by topic only | Topics typed in are sent to GDELT and listed under Past reports for all visitors |
+| A leaked key | None is needed online. Local keys are never committed | The old key must be replaced by its owner |
+| A harmful headline attacks the page | All web text is escaped, only normal links allowed, both tested | |
 
 ---
 
@@ -2033,6 +2557,27 @@ hand-label 100 to 200 whole articles. That's my next step.
 One module per stage, plus `pipeline.py` that runs them in order and returns a report
 dict. The CLI, scheduler and Streamlit app all call that one function.
 
+**Q: Walk me through the architecture.**
+A request goes to one pipeline. It fetches up to 30 articles, filters them to about 12, summarises each with BART, scores each
+sentence with RoBERTa, checks the summaries, and combines everything into one report. The page, the terminal and the
+scheduler all use that same pipeline. Reports are shared for 15 minutes, and only one is built at a time.
+
+**Q: What was your biggest trade-off?**
+Free hosting. It made me shrink BART, build one report at a time and accept a slow first start. In return, anyone can open the
+app without paying or signing up, and I learned how to measure whether a smaller model is still as good.
+
+**Q: What would break first if a thousand people used it?**
+The queue. Reports are built one after another, so people would wait. I'd put requests in a queue with several workers, keep
+reports in a shared database, and prepare the popular ones in advance.
+
+**Q: What happens if part of it fails?**
+Each failure has a planned answer (section 4.7). If the result is still honest, it carries on. If it's weaker, it says so. If it
+would be wrong, it stops.
+
+**Q: Your figure check passed a summary with a wrong price. How?**
+The number was right but the currency wasn't: £481.10 instead of $481.10. I found it by reading the live site. Now the currency is
+compared too, and such a summary is replaced. It caught all 42 signs I swapped on purpose, with no false alarms on 177 summaries.
+
 **Q: How does caching work in the app?**
 Streamlit reruns the script on every interaction. `st.cache_resource` keeps the models
 loaded once per server, and holds a shared store that reuses finished reports for 15
@@ -2051,7 +2596,7 @@ documents the format. Earlier the key was in the code; I removed it and the key
 should be rotated.
 
 **Q: How did you test it?**
-60 pytest tests covering filtering edge cases (including regression tests for real
+72 pytest tests covering filtering edge cases (including regression tests for real
 bugs), news fetching, aggregation, evaluation, the web page and an end-to-end pipeline run
 with the models stubbed via monkeypatch. Plus full runs on real models with sample and live data.
 
@@ -2299,14 +2844,21 @@ neutral `#8E9490`. The green and red pass a colour-blindness check.
 
 ## 17. Presenting the project
 
-**For a resume:**
+**For a resume (full version):**
 
-> **StockN: AI stock news briefings** | Python, PyTorch, Hugging Face (BART, RoBERTa), CTranslate2, Streamlit, pytest
+> **StockN: AI stock news briefings** | Python, PyTorch, Hugging Face Transformers, CTranslate2, Streamlit, pytest
+> Live: stockn.streamlit.app | Code: github.com/shaeve/stock-summarizer
 >
-> - Built and deployed a web app that turns live market news into a daily briefing, using BART for abstractive summaries and RoBERTa sentence scores to set good and bad evidence side by side.
-> - Benchmarked BART on 63 finance-filtered CNN/DailyMail articles: ROUGE-1/2/L of 0.442/0.237/0.330 vs 0.405/0.201/0.269 for a Lead-3 baseline, with 95% bootstrap intervals above zero on all three.
-> - Fine-tuned RoBERTa on 8,320 labelled finance posts, reaching 89.6% accuracy and 0.865 macro F1 on 2,388 held-out posts, up from 72.5% and 0.668 with a ready-made FinBERT, after removing train/test leakage.
-> - Cut BART's memory from 2.3 GB to 0.7 GB with 8-bit quantisation and no measurable ROUGE loss, fitting the app on a 2.7 GB free host.
+> - Built and deployed a web app that turns live market news into a one-page briefing, using BART for summaries and RoBERTa sentence scores to set good and bad evidence side by side.
+> - Fine-tuned RoBERTa on 8,320 labelled finance posts to 89.6% accuracy and 0.865 macro F1 on 2,388 unseen posts, up from 72.5% and 0.668 with a ready-made FinBERT, after removing train/test leakage.
+> - Benchmarked BART on 63 finance-related CNN/DailyMail articles: ROUGE-1/2/L of 0.442/0.237/0.330 against 0.405/0.201/0.269 for a Lead-3 baseline, with 95% bootstrap ranges above zero on all three.
+> - Cut BART's memory from 2.3 GB to 0.7 GB with 8-bit quantisation and no measurable ROUGE loss, fitting both models on a free 2.7 GB host.
+> - Added checks for invented figures and wrong currencies in AI summaries, backed by 72 automated tests; the currency check caught all 42 planted errors with no false alarms on 177 summaries.
+
+**Short version (two lines):**
+
+> - Built and deployed StockN, a live app that summarises market news with BART and scores its tone with a RoBERTa model I fine-tuned to 89.6% accuracy (from 72.5%) on 2,388 unseen finance posts.
+> - Cut model memory by about 70% with 8-bit quantisation to run on a free host, and added automatic checks that catch wrong figures and currencies in AI summaries.
 
 **Don't claim** that you trained the models from scratch (you fine-tuned RoBERTa's top layers), that it predicts prices, that
 the app's article scores are 89.6% accurate (that figure is for short posts), or that the ROUGE scores are for live news.
@@ -2322,7 +2874,47 @@ the app's article scores are 89.6% accurate (that figure is for short posts), or
 
 ---
 
-## 18. What changed since the earlier guide
+## 18. The story of the project: what was done and why
+
+### 18.1 Stage by stage
+
+```mermaid
+flowchart TD
+    A["1. First version: it runs"] --> B["2. Rebuild: it can be trusted"]
+    B --> C["3. Benchmark: it is measured"]
+    C --> D["4. Deploy: anyone can use it"]
+    D --> E["5. Redesign: it helps with decisions"]
+    E --> F["6. Fine-tune: it is more accurate"]
+    F --> G["7. Live checks: it catches its own mistakes"]
+```
+
+| Stage | Why it was needed | What was done | Result |
+|---|---|---|---|
+| **1. First version** | Prove the idea works | NewsAPI, BART, FinBERT, ROUGE against the article | A working script, with hidden bugs |
+| **2. Rebuild** | Good stories were thrown away, summaries could land on the wrong article, and the key was in the code | One shared pipeline, whole-word filters, a safe place for the key, tests | Correct and testable |
+| **3. Benchmark** | "It looks good" isn't evidence | 63 articles with human summaries, compared with Lead-3, with bootstrap ranges | BART ahead on all three scores |
+| **4. Deploy** | A project nobody can open is easy to ignore | 8-bit BART, RSS and GDELT, a Linux rehearsal, Streamlit Cloud | Live and free |
+| **5. Redesign** | It looked like every other demo and didn't say how it helps | The StockN page, tone chart, **Before you decide**, a visitor guide | A briefing with a purpose |
+| **6. Fine-tune** | 72.5% was too low | Leakage check, FinBERT training, then RoBERTa | 86.3%, then 89.6% |
+| **7. Live checks** | Real use shows what tests don't | A reload fix, freed memory, a currency check | 72 tests and a stable site |
+
+**Why this order?** Each stage needed the one before it. Without tests, the rebuild could have broken things unnoticed. Without the
+benchmark, there'd be no way to know that 8-bit BART was as good. Without a tone test, nobody would have seen the 72.5%.
+
+### 18.2 The project before and after
+
+| | First version | Now |
+|---|---|---|
+| News | NewsAPI, needs a key | RSS and GDELT, no key |
+| Filter | Looked for letters inside words | Whole words, six kinds of check, repeats removed |
+| BART | Full size, 2.3 GB | 8-bit, 0.7 GB |
+| Tone model | Ready-made FinBERT, 72.5% | RoBERTa trained for this project, 89.6% |
+| Mood | Counted labels | Average of confidence-weighted scores, with a "mixed" rule |
+| Summary checks | ROUGE against the article | Also figures, currencies, and a human-written benchmark |
+| Where it runs | One laptop | Online for anyone, or on a laptop |
+| Tests | None | 72 |
+
+### 18.3 What changed since the earlier guide
 
 **Corrected**
 
@@ -2347,11 +2939,15 @@ the app's article scores are 89.6% accurate (that figure is for short posts), or
 - **A tone model trained for this project**: 72.5% to 86.3% (FinBERT) to 89.6% (RoBERTa), with the full story in section 7.6.
 - A check for wrong currencies in summaries (sections 7.3 and 9).
 - 72 automated tests.
+- **This edition:** architecture diagrams and a table of every component (section 4), strengths, weaknesses and alternatives
+  of each model (section 3.13), the other options behind each big decision (section 8), the challenges (section 9.1), risks
+  (section 11.4) and the project's story (this section).
 
-**Timeline**
+### 18.4 Timeline
 
 | Date | Step |
 |---|---|
+| May 2026 | First version |
 | 3 December 2026 | Rebuilt pipeline, tests and the first guide |
 | 25 December 2026 | Benchmark, 8-bit model, new news sources, live deployment, redesign as StockN, fine-tuned FinBERT |
-| 26 December 2026 | Fine-tuned RoBERTa replaces FinBERT |
+| 26 December 2026 | Fine-tuned RoBERTa replaces FinBERT, currency check, and this extended guide |
