@@ -414,3 +414,7 @@ What to expect:
 * `facebook/bart-large-cnn`: MIT licence
 * `FacebookAI/roberta-base`: MIT licence
 * The fine-tuned layers in `model/`: made for this project from RoBERTa. Details in [model/README.md](model/README.md)
+
+## Licence
+
+[MIT](LICENSE): you may use, change and share this project if you keep the licence text. The news articles it reads belong to their publishers.
